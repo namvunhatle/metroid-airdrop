@@ -53,10 +53,33 @@ stop_owly() {
   rm -f $RUN/rx.in $RUN/rx.mode
 }
 
-cmd_on() {
+# Compatibility gate. The module is only loaded if everything it was ABI-verified against matches:
+#   1. uname -r is one of "kernels" in supported.json
+#   2. sha256 of the stock /vendor_dlkm qca_cld3_wcn7750.ko and cfg80211.ko equal supported.json
+#   3. our .ko vermagic == vermagic of the stock wlan module (full string)
+# (GKI vendor modules never match uname -r, so uname is NOT compared with vermagic.)
+SUP=$B/supported.json
+VM_RE='vermagic=[^[:cntrl:]]*'
+want_sha() { grep -o "\"$1\" *: *\"[0-9a-f]*\"" "$SUP" | head -1 | sed 's/.*: *"\([0-9a-f]*\)"/\1/'; }
+sha_of() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
+# prints "OK" or "FAIL <check>: <detail>"; check is one of kernel|wlan|cfg80211|vermagic|config
+compat_check() {
+  [ -f "$SUP" ] || { echo "FAIL config: supported.json missing"; return 1; }
   rel=$(uname -r)
+  grep -q "\"$rel\"" "$SUP" || { echo "FAIL kernel: phone runs $rel, which is not in the supported list"; return 1; }
+  w=$(want_sha qca_cld3_wcn7750.ko); h=$(sha_of $STOCK)
+  [ -n "$w" ] && [ "$h" = "$w" ] || { echo "FAIL wlan: stock wlan module (qca_cld3_wcn7750.ko) differs from the one this build was verified against"; return 1; }
+  w=$(want_sha cfg80211.ko); h=$(sha_of /vendor_dlkm/lib/modules/cfg80211.ko)
+  [ -n "$w" ] && [ "$h" = "$w" ] || { echo "FAIL cfg80211: stock cfg80211.ko differs from the one this build was verified against"; return 1; }
+  a=$(grep -a -o "$VM_RE" "$KO" | head -1); b=$(grep -a -o "$VM_RE" $STOCK | head -1)
+  [ -n "$a" ] && [ "$a" = "$b" ] || { echo "FAIL vermagic: AWDL module ($a) != stock wlan module ($b)"; return 1; }
+  echo OK
+}
+cmd_check() { compat_check; }
+
+cmd_on() {
   [ -f "$KO" ] && [ -x "$OWLY" ] || { say "ERR payload missing"; exit 2; }
-  grep -a -q "vermagic=$rel " "$KO" || { say "ERR vermagic mismatch: kernel $rel"; exit 5; }
+  c=$(compat_check) || { say "ERR compat $c"; exit 5; }
   # remember whether Wi-Fi was on, so `off` can restore exactly that
   if ! wifi_state_saved; then
     if [ "$(settings get global wifi_on 2>/dev/null)" = "0" ]; then echo 0 > $RUN/wifi_was_on; else echo 1 > $RUN/wifi_was_on; fi
@@ -160,6 +183,7 @@ cmd_list() {
 
 case "$1" in
   list) cmd_list ;;
+  check) cmd_check ;;
   on) cmd_on ;;
   off) cmd_off ;;
   watchdog) cmd_watchdog ;;

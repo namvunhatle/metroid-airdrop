@@ -1,0 +1,13 @@
+{
+  "_comment": "What the AWDL kernel module was ABI-verified against (kernel/scripts/verify_abi.sh). Read by android/.../mode.sh (the gate, runs as root) and Engine.kt (UI message). One value per line on purpose: mode.sh parses it with grep/sed. After an OTA, rebuild per README and update this file.",
+  "kernels": [
+    "6.6.127-android15-8-gf0987337fa35-ab15756704-4k"
+  ],
+  "fingerprints": [
+    "Nothing/Metroid/Metroid:17/CQ2A.260522.002-CP2A.260605.016/2609242115:user/release-keys"
+  ],
+  "stock_modules": {
+    "qca_cld3_wcn7750.ko": "114c6207acf7ac045a04fba44da0be0f81ae19fc82bb44721c8d5ef103870c54",
+    "cfg80211.ko": "018bf0717287dc04971546935a41afd49112b39abd5abd37b438831008511304"
+  }
+}

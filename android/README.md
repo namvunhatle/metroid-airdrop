@@ -11,12 +11,12 @@ It wraps the kernel module and `owly` userspace from this repository; it does no
   A Bluetooth LE "AirDrop wake" beacon (Apple Continuity, type 0x05) is broadcast while scanning and sending so Macs and iPhones open their receiver.
 - **Receive**: Off / Ask (Accept/Decline dialog + notification) / Auto-accept for 5, 10 or 30 minutes (then back to Ask). Files go to `Downloads/AirDrop`.
 - **Quick Settings tile** to toggle the mode.
-- **Safety**: refuses to load the module unless its `vermagic` equals `uname -r`; every root command has a timeout; turning off, a failed start, an app crash, or the app process disappearing (root-side watchdog, ~30 s) restores the stock driver and Wi-Fi.
+- **Safety**: refuses to load the module unless the phone matches what the ABI was verified against (`kernel/abi/supported.json`): `uname -r` is a known kernel, the stock `/vendor_dlkm` `qca_cld3_wcn7750.ko` and `cfg80211.ko` have the recorded sha256, and our `.ko` vermagic equals the stock wlan module's (enforced by the root script; GKI vendor modules never match `uname -r`); every root command has a timeout; turning off, a failed start, an app crash, or the app process disappearing (root-side watchdog, ~30 s) restores the stock driver and Wi-Fi.
 
 ## Limits (read these)
 - **Wi-Fi is turned off while AirDrop mode is on.** The WCN7750 setup here has no DBS; AirDrop and Wi-Fi cannot run together.
 - **Needs root** (KernelSU / Magisk), SELinux stays Enforcing. The app only runs `su -c`; it never changes SELinux.
-- **Exact kernel build only**: the bundled `.ko` matches one kernel (`6.6.127-android15-8`, build C5.0-260924). After an OTA, rebuild the module with the `kernel` workflow; the app will refuse to load a mismatched one.
+- **Exact kernel build only**: the bundled `.ko` matches one kernel (`6.6.127-android15-8`, build C5.0-260924). After an OTA, rebuild the module with the `kernel` workflow, verify it with `kernel/scripts/verify_abi.sh` and update `kernel/abi/supported.json`; until then the app keeps AirDrop mode disabled and says which check failed (kernel / stock wlan module / cfg80211).
 - **Slow**: roughly 150-400 KB/s, much slower on phone to Mac.
 - Phone to Mac/iPhone relies on the BLE beacon; Bluetooth must be on.
 

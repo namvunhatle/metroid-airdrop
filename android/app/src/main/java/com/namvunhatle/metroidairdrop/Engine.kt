@@ -188,21 +188,40 @@ object Engine {
             _state.update { it.copy(rootState = true, compat = Compat(true, false, kernel, "", "This APK was built without the kernel module / owly payload. Use the APK from the release workflow.")) }
             return
         }
-        val vm = withContext(Dispatchers.IO) { assetVermagic() }
-        val module = vm?.substringBefore(' ') ?: ""
-        val ok = module.isNotEmpty() && module == kernel
-        val msg = when {
-            vm == null -> "Could not read the bundled kernel module's vermagic."
-            ok -> ""
-            else -> "This build is for kernel $module but the phone runs $kernel. The module only loads on the exact kernel it was built for; rebuild it after an OTA update (see README). AirDrop mode is disabled to avoid a crash."
+        val sup = withContext(Dispatchers.IO) { runCatching { app.assets.open("supported.json").use { String(it.readBytes()) } }.getOrNull() }
+        val ownVm = withContext(Dispatchers.IO) { assetVermagic() }
+        if (sup == null || ownVm == null) {
+            val m = "This APK is missing supported.json or the module's vermagic, so the phone cannot be verified. Use the APK from the CI workflow."
+            _state.update { it.copy(rootState = true, compat = Compat(true, false, kernel, ownVm.orEmpty(), m)) }
+            return
         }
-        _state.update { it.copy(rootState = true, compat = Compat(true, ok, kernel, module, msg)) }
-        log("kernel $kernel, module $module -> ${if (ok) "match" else "MISMATCH"}")
+        val wlan = "/vendor_dlkm/lib/modules/qca_cld3_wcn7750.ko"
+        val cfg = "/vendor_dlkm/lib/modules/cfg80211.ko"
+        val probe = Root.run(
+            "sha256sum $wlan $cfg 2>/dev/null; echo \"VM=\$(grep -a -o 'vermagic=[^[:cntrl:]]*' $wlan | head -1)\"", 30_000
+        )
+        val sums = probe.text.lines().mapNotNull { l -> l.trim().split(Regex("\\s+")).takeIf { it.size == 2 && it[0].length == 64 }?.let { it[1] to it[0] } }.toMap()
+        val stockVm = probe.text.lines().firstOrNull { it.startsWith("VM=") }?.removePrefix("VM=")?.removePrefix("vermagic=").orEmpty()
+        fun want(name: String) = Regex("\"" + Regex.escape(name) + "\"\\s*:\\s*\"([0-9a-f]+)\"").find(sup)?.groupValues?.get(1)
+        val failure: String? = when {
+            !sup.contains("\"$kernel\"") ->
+                "Kernel check failed: the phone runs $kernel, which this build was not verified against."
+            sums[wlan] == null || sums[wlan] != want("qca_cld3_wcn7750.ko") ->
+                "Stock wlan module check failed: /vendor_dlkm qca_cld3_wcn7750.ko differs from the one this build was verified against."
+            sums[cfg] == null || sums[cfg] != want("cfg80211.ko") ->
+                "cfg80211 check failed: /vendor_dlkm cfg80211.ko differs from the one this build was verified against."
+            stockVm.isEmpty() || stockVm != ownVm ->
+                "Vermagic check failed: the AWDL module ($ownVm) does not match the stock wlan module ($stockVm)."
+            else -> null
+        }
+        val msg = failure?.let { "$it Rebuild the module for this firmware (see README). AirDrop mode is disabled to avoid a crash." }.orEmpty()
+        _state.update { it.copy(rootState = true, compat = Compat(true, failure == null, kernel, ownVm, msg)) }
+        log("kernel $kernel -> ${failure ?: "compatible (stock wlan + cfg80211 hashes and vermagic match)"}")
     }
 
     private suspend fun installPayload(): Boolean {
         val stamp = runCatching { app.packageManager.getPackageInfo(app.packageName, 0).lastUpdateTime }.getOrDefault(0L)
-        val have = Root.run("[ -f $BASE/metroid-airdrop.ko ] && [ -x $BASE/owly ] && [ -f $SCRIPT ] && echo yes", 10_000).text.contains("yes")
+        val have = Root.run("[ -f $BASE/metroid-airdrop.ko ] && [ -x $BASE/owly ] && [ -f $SCRIPT ] && [ -f $BASE/supported.json ] && echo yes", 10_000).text.contains("yes")
         if (have && prefs.getLong("payload_stamp", -1) == stamp) return true
         _state.update { it.copy(busy = "Installing payload…") }
         log("installing payload")
@@ -211,6 +230,7 @@ object Engine {
             runCatching {
                 app.assets.open("metroid-airdrop.ko").use { i -> File(stage, "metroid-airdrop.ko").outputStream().use { i.copyTo(it) } }
                 app.assets.open("owly").use { i -> File(stage, "owly").outputStream().use { i.copyTo(it) } }
+                app.assets.open("supported.json").use { i -> File(stage, "supported.json").outputStream().use { i.copyTo(it) } }
                 app.assets.open("scripts/mode.sh").use { i -> File(stage, "mode.sh").outputStream().use { i.copyTo(it) } }
                 stage.setReadable(true, false); stage.setExecutable(true, false)
                 stage.listFiles()?.forEach { it.setReadable(true, false) }
@@ -222,7 +242,7 @@ object Engine {
         val cmd = buildString {
             append("mkdir -p $BASE/run $BASE/home $BASE/state && ")
             for ((n, h) in hashes) append("{ [ \"\$(sha256sum $BASE/$n 2>/dev/null | cut -d' ' -f1)\" = $h ] || cp -f ${Root.q(File(stage, n).path)} $BASE/$n; } && ")
-            append("chmod 755 $BASE/owly $BASE/mode.sh && chmod 644 $BASE/metroid-airdrop.ko && ")
+            append("chmod 755 $BASE/owly $BASE/mode.sh && chmod 644 $BASE/metroid-airdrop.ko $BASE/supported.json && ")
             append("for n in ${hashes.keys.joinToString(" ")}; do [ \"\$(sha256sum $BASE/\$n | cut -d' ' -f1)\" = \"\$(sha256sum ${Root.q(stage.path)}/\$n | cut -d' ' -f1)\" ] || exit 9; done")
         }
         val r = Root.run(cmd, 60_000)
@@ -270,7 +290,7 @@ object Engine {
         val t = r.text
         return when {
             r.code == Root.TIMEOUT -> "Timed out while switching AirDrop on. The original driver and Wi-Fi were restored."
-            r.code == 5 || t.contains("vermagic mismatch") -> "Kernel/module mismatch. ${t.lines().firstOrNull { it.contains("kernel") }.orEmpty()}"
+            r.code == 5 || t.contains("ERR compat") -> "Compatibility check failed: ${t.lines().firstOrNull { it.contains("ERR compat") }.orEmpty().removePrefix("ERR compat FAIL ")}. Rebuild the module for this firmware (see README). Nothing was changed on the phone."
             r.code == 3 -> "Loading the AWDL kernel module failed (insmod). The original driver and Wi-Fi were restored. See the log below."
             else -> "AirDrop mode failed (code ${r.code}): ${t.trim().lines().lastOrNull().orEmpty()}. The original driver and Wi-Fi were restored."
         }

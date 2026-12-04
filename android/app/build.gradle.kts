@@ -10,6 +10,8 @@ val payloadAssets = layout.buildDirectory.dir("generated/payloadAssets")
 
 val syncPayload by tasks.registering(Copy::class) {
     from(payloadDir) { include("metroid-airdrop.ko", "owly") }
+    // single source of truth for the compat gate, shared with the kernel build (see kernel/abi/)
+    from(file("../../kernel/abi/supported.json"))
     into(payloadAssets)
     doFirst {
         val missing = listOf("metroid-airdrop.ko", "owly").filter { !File(payloadDir, it).isFile }

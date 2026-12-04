@@ -24,7 +24,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 150
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Free disk space and prepare scratch dir
         run: |
@@ -36,13 +36,13 @@ jobs:
           sudo apt-get install -y -qq flex bc libssl-dev libelf-dev cpio rsync xz-utils lz4 zlib1g-dev python3 file
 
       - name: Cache toolchain (clang-r510928 + build-tools)
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: /mnt/p3work/tc
           key: toolchain-r510928-${{ hashFiles('kernel/scripts/fetch_toolchain.sh') }}
 
       - name: Cache Nothing kernel source
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: /mnt/p3work/nothing
           key: nothing-src-${{ env.NOTHING_REF }}-${{ hashFiles('kernel/scripts/fetch_source.sh') }}
@@ -70,7 +70,7 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: qca_cld3_wcn7750-awdl

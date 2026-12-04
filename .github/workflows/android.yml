@@ -33,7 +33,7 @@ jobs:
   apk:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Resolve payload runs
         id: runs
@@ -52,14 +52,14 @@ jobs:
           echo "kernel=$k" >> "$GITHUB_OUTPUT"; echo "userspace=$u" >> "$GITHUB_OUTPUT"
 
       # (a) normal push/dispatch: artifacts of the latest successful kernel/userspace runs
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         if: ${{ !inputs.use_current_run }}
         with:
           name: qca_cld3_wcn7750-awdl
           path: payload-dl/kernel
           run-id: ${{ steps.runs.outputs.kernel }}
           github-token: ${{ github.token }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         if: ${{ !inputs.use_current_run }}
         with:
           name: owly-aarch64-musl
@@ -67,12 +67,12 @@ jobs:
           run-id: ${{ steps.runs.outputs.userspace }}
           github-token: ${{ github.token }}
       # (b) called from release.yml: artifacts produced earlier in this very run
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         if: ${{ inputs.use_current_run }}
         with:
           name: qca_cld3_wcn7750-awdl
           path: payload-dl/kernel
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         if: ${{ inputs.use_current_run }}
         with:
           name: owly-aarch64-musl
@@ -86,14 +86,14 @@ jobs:
           sha256sum android/payload/metroid-airdrop.ko android/payload/owly | tee payload.sha256
           grep -a -o 'vermagic=[^[:cntrl:]]*' android/payload/metroid-airdrop.ko | head -1
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "17"
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@v4
         with:
           packages: ''   # the runner image already ships the SDK; the default 'tools' package no longer exists
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
 
       - name: Decode keystore (optional)
         env:
@@ -125,7 +125,7 @@ jobs:
           (cd out && sha256sum metroid-airdrop.apk | tee metroid-airdrop.apk.sha256)
           cp payload.sha256 out/
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: metroid-airdrop-apk
           path: out/*

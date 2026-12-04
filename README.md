@@ -15,7 +15,8 @@ WCN7851) to the Nothing Phone (3): patched Qualcomm WLAN driver + a userspace AW
 | AWDL RX/TX through firmware, Mac sees the phone as an AWDL peer and elects it master | works |
 | **Mac → phone** AirDrop, 78.5 MB, SHA-256 verified | works, **~218 KB/s** |
 | Phone shows up in Finder's AirDrop as "Nothing Phone 3" | works |
-| **Phone → Mac** | **blocked**: macOS opens its receiver only after a BLE wake advertisement; needs the Android app (`android/`) |
+| **Phone → Mac** | **blocked** without a BLE wake advertisement (macOS opens its receiver only after hearing it). The Android app in `android/` is meant to send it, but it is **untested on the phone** |
+| Android app (`android/`: root helper, AirDrop-mode tile, BLE beacon, embeds the `.ko` + owly) | builds in CI; **untested on a device** |
 | Speed | slow: legacy 6 Mbps TX, ~30% of phone→Mac packets arrive, no channel hopping |
 | Wi-Fi while AirDrop runs | **off**: WCN7750 has no DBS, so "AirDrop mode" is exclusive |
 | Boot persistence | none: temp root; the module lives in RAM and is gone after reboot |
@@ -63,13 +64,27 @@ adb push qca_cld3_wcn7750-awdl.ko /data/local/tmp/qca_cld3_wcn7750-wlan-awdl-v3.
 adb push userspace/airdrop-mode.sh /data/local/tmp/airdrop-mode && adb push owly-aarch64-musl /data/local/tmp/owly
 adb shell su -c 'chmod +x /data/local/tmp/airdrop-mode /data/local/tmp/owly'
 adb shell su -c '/data/local/tmp/airdrop-mode on'      # Wi-Fi off, AWDL driver loaded, awdlmon0 up
-adb shell su -c '/data/local/tmp/owly standalone --monitor awdlmon0 --tap awdl0 --channel 6 --mac 02:00:00:00:00:01 --name "Nothing Phone 3"'
-# on the phone, in a second shell: owly receive --iface awdl0 --dir /data/local/tmp/recv --accept
+adb shell su -c 'mkdir -p /data/local/tmp/awdl'
+adb shell su -c 'HOME=/data/local/tmp/awdl /data/local/tmp/owly standalone --monitor awdlmon0 --tap awdl0 --channel 6 --mac 02:00:00:00:00:01 --name "Nothing Phone 3"'
+# on the phone, in a second shell: HOME=/data/local/tmp/awdl owly receive --iface awdl0 --dir /data/local/tmp/recv --accept
 # on the Mac: Finder > AirDrop (Everyone), drag a file to the phone
 adb shell su -c '/data/local/tmp/airdrop-mode off'     # stock driver back, Wi-Fi back
 ```
 
 Recovery: `airdrop-mode off`, or simply reboot.
+
+## Install the APK (experimental)
+
+Download `metroid-airdrop.apk` from a [Release](../../releases) (or from the artifacts of the latest `android` run in
+Actions), then:
+
+```bash
+adb install metroid-airdrop.apk
+```
+
+The app needs root (it loads the module and starts owly through `su`) and asks for Bluetooth / Nearby-devices
+permission for the BLE wake beacon. The APK embeds the same `.ko` and owly as the Release. Debug-signed unless the
+repository has a signing keystore secret. Untested on a real device so far.
 
 ## Safety
 

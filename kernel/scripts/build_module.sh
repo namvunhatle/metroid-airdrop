@@ -3,6 +3,11 @@
 set -euo pipefail
 . "$(dirname "$0")/common.sh"; setup_toolchain_env
 VAR=${1:-awdl}
+# Reproducible build: fixed identity/timestamp, and build-location-independent paths in __FILE__/debug info,
+# so two builds in different directories or machines give the same sha256.
+export KBUILD_BUILD_TIMESTAMP="Thu Jan  1 00:00:00 UTC 1970" KBUILD_BUILD_USER=metroid KBUILD_BUILD_HOST=metroid-ci
+export SOURCE_DATE_EPOCH=0 LC_ALL=C TZ=UTC
+export KCFLAGS="-ffile-prefix-map=$K=/src/kernel -ffile-prefix-map=$KOUT=/src/kout -ffile-prefix-map=$W=/src/wlan -fdebug-prefix-map=$K=/src/kernel -fdebug-prefix-map=$W=/src/wlan"
 SRC="$K/vendor/qcom/opensource/wlan"
 mkdir -p "$P3_OUT"
 # module.lds: the prepare step stops at resolve_btfids, so generate it by hand like upstream does

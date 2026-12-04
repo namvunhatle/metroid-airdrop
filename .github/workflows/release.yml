@@ -1,10 +1,11 @@
 name: release
 
-# Push a tag like v0.1.0 to publish a GitHub Release containing the kernel module, the userspace
-# binaries, the helper script and (if a successful android.yml run exists for the tagged commit) the APK.
+# Push a tag like v0.1.0 to publish a GitHub Release. Everything is built in THIS run, so the standalone .ko
+# and the .ko packed inside the APK are the same file (checked by sha256 before publishing).
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:   # dry run: builds everything and runs the checks, publishes nothing
 
 permissions:
   contents: write
@@ -15,9 +16,14 @@ jobs:
     uses: ./.github/workflows/kernel.yml
   userspace:
     uses: ./.github/workflows/userspace.yml
+  android:
+    needs: [kernel, userspace]
+    uses: ./.github/workflows/android.yml
+    with:
+      use_current_run: true
 
   publish:
-    needs: [kernel, userspace]
+    needs: [kernel, userspace, android]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -25,18 +31,16 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - name: Add the helper script and try to fetch the APK
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Verify one .ko, collect files
         run: |
           cp userspace/airdrop-mode.sh dist/
-          # APK comes from android.yml (built separately); skip silently if there is no run for this commit.
-          run_id=$(gh run list --workflow android.yml --commit "$GITHUB_SHA" --status success --json databaseId --jq '.[0].databaseId' 2>/dev/null || true)
-          if [ -n "${run_id:-}" ]; then gh run download "$run_id" --dir apk-dl && find apk-dl -name '*.apk' -exec cp {} dist/ \; ; else echo "no android run for this commit; release has no APK"; fi
-          cd dist && sha256sum * > SHA256SUMS.txt && ls -l
+          unzip -p dist/metroid-airdrop.apk assets/metroid-airdrop.ko | sha256sum | cut -d' ' -f1 > apk-ko.sha
+          want=$(sha256sum dist/qca_cld3_wcn7750-awdl.ko | cut -d' ' -f1)
+          echo "release .ko: $want"; echo "apk .ko:     $(cat apk-ko.sha)"
+          [ "$want" = "$(cat apk-ko.sha)" ] || { echo "::error::APK .ko != release .ko"; exit 1; }
+          rm -f dist/SHA256SUMS.txt; cd dist && sha256sum * > SHA256SUMS.txt && ls -l
       - name: Create release
+        if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --generate-notes \
-            --notes-start-tag "" 2>/dev/null || gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --generate-notes

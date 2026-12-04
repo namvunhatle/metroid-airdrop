@@ -18,6 +18,12 @@ on:
       userspace_run_id:
         description: "Run id of the `userspace` workflow (default: latest successful on this branch)"
         required: false
+  workflow_call:
+    inputs:
+      use_current_run:
+        description: "Take the kernel/userspace artifacts from the CURRENT workflow run (used by release.yml so that there is exactly one .ko)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -31,6 +37,7 @@ jobs:
 
       - name: Resolve payload runs
         id: runs
+        if: ${{ !inputs.use_current_run }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -44,18 +51,32 @@ jobs:
           [ -n "$k" ] && [ -n "$u" ] || { echo "::error::need a successful kernel and userspace run first"; exit 1; }
           echo "kernel=$k" >> "$GITHUB_OUTPUT"; echo "userspace=$u" >> "$GITHUB_OUTPUT"
 
+      # (a) normal push/dispatch: artifacts of the latest successful kernel/userspace runs
       - uses: actions/download-artifact@v4
+        if: ${{ !inputs.use_current_run }}
         with:
           name: qca_cld3_wcn7750-awdl
           path: payload-dl/kernel
           run-id: ${{ steps.runs.outputs.kernel }}
           github-token: ${{ github.token }}
       - uses: actions/download-artifact@v4
+        if: ${{ !inputs.use_current_run }}
         with:
           name: owly-aarch64-musl
           path: payload-dl/userspace
           run-id: ${{ steps.runs.outputs.userspace }}
           github-token: ${{ github.token }}
+      # (b) called from release.yml: artifacts produced earlier in this very run
+      - uses: actions/download-artifact@v4
+        if: ${{ inputs.use_current_run }}
+        with:
+          name: qca_cld3_wcn7750-awdl
+          path: payload-dl/kernel
+      - uses: actions/download-artifact@v4
+        if: ${{ inputs.use_current_run }}
+        with:
+          name: owly-aarch64-musl
+          path: payload-dl/userspace
 
       - name: Stage payload
         run: |
@@ -93,10 +114,14 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: ./gradlew --no-daemon :app:assembleRelease
 
-      - name: Name and checksum
+      - name: Name, checksum, and verify the .ko inside the APK
         run: |
           mkdir -p out
           cp android/app/build/outputs/apk/release/*.apk out/metroid-airdrop.apk
+          unzip -p out/metroid-airdrop.apk assets/metroid-airdrop.ko > apk-ko.bin
+          a=$(sha256sum apk-ko.bin | cut -d' ' -f1); b=$(sha256sum payload-dl/kernel/qca_cld3_wcn7750-awdl.ko | cut -d' ' -f1)
+          echo "ko in APK: $a"; echo "ko artifact: $b"
+          [ "$a" = "$b" ] || { echo "::error::the .ko inside the APK differs from the kernel artifact"; exit 1; }
           (cd out && sha256sum metroid-airdrop.apk | tee metroid-airdrop.apk.sha256)
           cp payload.sha256 out/
 

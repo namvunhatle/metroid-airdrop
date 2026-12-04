@@ -1,0 +1,48 @@
+# Metroid AirDrop (Android app)
+
+Small root app that turns on AirDrop (AWDL) on the **Nothing Phone (3)** (Metroid, SM8735, WCN7750),
+sends files to nearby Apple devices and receives their files. UI follows shadcn/ui (zinc, flat, thin borders).
+
+It wraps the kernel module and `owly` userspace from this repository; it does not work without them.
+
+## Features
+- **AirDrop mode** switch: loads the patched Wi-Fi driver, starts `owly`, shows driver / `awdlmon0` / peers.
+- **Send**: pick files (system picker), scan for nearby devices, pick one, send, with elapsed time and progress.
+  A Bluetooth LE "AirDrop wake" beacon (Apple Continuity, type 0x05) is broadcast while scanning and sending so Macs and iPhones open their receiver.
+- **Receive**: Off / Ask (Accept/Decline dialog + notification) / Auto-accept for 5, 10 or 30 minutes (then back to Ask). Files go to `Downloads/AirDrop`.
+- **Quick Settings tile** to toggle the mode.
+- **Safety**: refuses to load the module unless its `vermagic` equals `uname -r`; every root command has a timeout; turning off, a failed start, an app crash, or the app process disappearing (root-side watchdog, ~30 s) restores the stock driver and Wi-Fi.
+
+## Limits (read these)
+- **Wi-Fi is turned off while AirDrop mode is on.** The WCN7750 setup here has no DBS; AirDrop and Wi-Fi cannot run together.
+- **Needs root** (KernelSU / Magisk), SELinux stays Enforcing. The app only runs `su -c`; it never changes SELinux.
+- **Exact kernel build only**: the bundled `.ko` matches one kernel (`6.6.127-android15-8`, build C5.0-260924). After an OTA, rebuild the module with the `kernel` workflow; the app will refuse to load a mismatched one.
+- **Slow**: roughly 150-400 KB/s, much slower on phone to Mac.
+- Phone to Mac/iPhone relies on the BLE beacon; Bluetooth must be on.
+
+## Build
+The APK embeds two payload files, which are not committed: `android/payload/metroid-airdrop.ko` and `android/payload/owly`.
+
+Locally (JDK 17, Android SDK 35):
+```bash
+cp <patched>.ko android/payload/metroid-airdrop.ko
+cp <owly-aarch64-musl> android/payload/owly
+cd android && ./gradlew :app:assembleDebug
+```
+`-Ppayload.dir=/path` changes the payload folder; `-PallowEmptyPayload` builds a UI-only APK.
+
+CI: `.github/workflows/android.yml` downloads `qca_cld3_wcn7750-awdl` (from `kernel.yml`) and `owly-aarch64-musl`
+(from `userspace.yml`) from the latest successful runs on `main` (or run ids given to `workflow_dispatch`),
+builds the release APK and uploads `metroid-airdrop-apk`. It is signed with the debug key unless the secrets
+`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD` exist. No keystore is committed.
+Assumption: artifact file names are `qca_cld3_wcn7750-awdl.ko` and `owly-aarch64-musl` as in those workflows.
+
+## Install
+```bash
+adb install -r metroid-airdrop.apk
+```
+Open the app, grant root in your root manager, allow notifications and Bluetooth. Add the "AirDrop" Quick Settings tile if you like.
+
+## Credits
+Based on ideas and the BLE wake payload of [Th0rgal/qualcomm-airdrop](https://github.com/Th0rgal/qualcomm-airdrop) (MIT, (c) 2026 Thomas Marchand);
+`owly` is from [t4t5/omdrop-owl](https://github.com/t4t5/omdrop-owl). This app is MIT licensed like the repository.

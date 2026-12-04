@@ -1,0 +1,10 @@
+.gradle/
+build/
+local.properties
+*.iml
+.idea/
+# payload (kernel module + owly) comes from the kernel/userspace CI artifacts; never commit binaries
+payload/*
+!payload/README.md
+*.jks
+*.keystore

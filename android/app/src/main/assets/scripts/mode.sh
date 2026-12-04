@@ -1,0 +1,172 @@
+#!/system/bin/sh
+# Metroid AirDrop - root helper. Run as root by the app (su).
+# Derived from tools/airdrop-mode.sh of the research project; adds owly lifecycle,
+# receiver control, state snapshot and a crash watchdog.
+#
+#   mode.sh on                 Wi-Fi off, load AWDL module, awdl_enable=1, start owly standalone, start watchdog
+#   mode.sh off                always tries to restore: stop owly, stock driver, Wi-Fi back (as before)
+#   mode.sh poll               machine readable snapshot (key=value + sections)
+#   mode.sh rx-start ask|auto  start `owly receive`
+#   mode.sh rx-stop
+#   mode.sh rx-answer y|n
+#   mode.sh owly <args...>     run owly with the right HOME
+#
+# Env: MA_NAME (display name), MA_RECV (receive dir), MA_PKG (app package, for the watchdog)
+B=/data/local/tmp/metroid-airdrop
+RUN=$B/run
+KO=$B/metroid-airdrop.ko
+OWLY=$B/owly
+STOCK=/vendor_dlkm/lib/modules/qca_cld3_wcn7750.ko
+P=/sys/module/qca_cld3_wcn7750/parameters
+LOG=$RUN/mode.log
+NAME=${MA_NAME:-Nothing Phone 3}
+RECV=${MA_RECV:-/sdcard/Download/AirDrop}
+PKG=${MA_PKG:-com.namvunhatle.metroidairdrop}
+CHANNEL=6
+MAC=02:17:f2:60:00:02
+export HOME=$B/home XDG_STATE_HOME=$B/state
+
+mkdir -p $RUN $HOME $XDG_STATE_HOME
+say() { echo "$(date +%H:%M:%S) $*" >> $LOG; echo "$*"; }
+awdl_loaded() { [ -e $P/awdl_enable ]; }
+mod_loaded() { [ -d /sys/module/qca_cld3_wcn7750 ]; }
+alive() { [ -n "$1" ] && kill -0 "$1" 2>/dev/null; }
+pidf() { cat "$RUN/$1.pid" 2>/dev/null | tr -cd '0-9'; }
+killpid() { # name
+  p=$(pidf "$1")
+  if alive "$p"; then kill "$p" 2>/dev/null; i=0; while alive "$p" && [ $i -lt 10 ]; do sleep 0.3; i=$((i+1)); done; alive "$p" && kill -9 "$p" 2>/dev/null; fi
+  rm -f "$RUN/$1.pid"
+}
+
+reload() { # $1 = ko path
+  i=0
+  while mod_loaded && ! rmmod qca_cld3_wcn7750 2>>$LOG; do
+    i=$((i+1)); [ $i -ge 5 ] && { say "rmmod failed"; return 1; }; sleep 2
+  done
+  insmod "$1" 2>>$LOG; rc=$?; say "insmod $1 rc=$rc"; return $rc
+}
+
+wifi_state_saved() { [ -f $RUN/wifi_was_on ]; }
+
+stop_owly() {
+  killpid rx-hold; killpid rx; killpid standalone
+  rm -f $RUN/rx.in $RUN/rx.mode
+}
+
+cmd_on() {
+  rel=$(uname -r)
+  [ -f "$KO" ] && [ -x "$OWLY" ] || { say "ERR payload missing"; exit 2; }
+  grep -a -q "vermagic=$rel " "$KO" || { say "ERR vermagic mismatch: kernel $rel"; exit 5; }
+  # remember whether Wi-Fi was on, so `off` can restore exactly that
+  if ! wifi_state_saved; then
+    if [ "$(settings get global wifi_on 2>/dev/null)" = "0" ]; then echo 0 > $RUN/wifi_was_on; else echo 1 > $RUN/wifi_was_on; fi
+  fi
+  say "wifi disable"; svc wifi disable; sleep 4
+  if ! awdl_loaded; then reload "$KO" || { say "ERR insmod failed"; cmd_off quiet; exit 3; }; sleep 3; fi
+  echo 1 > $P/awdl_enable
+  [ "$(cat $P/awdl_enable 2>/dev/null)" = 1 ] || { say "ERR awdl_enable failed"; cmd_off quiet; exit 4; }
+  ip link set awdlmon0 up || { say "ERR awdlmon0 up failed"; cmd_off quiet; exit 4; }
+  say "awdl up"
+  if ! alive "$(pidf standalone)"; then
+    : > $RUN/standalone.log
+    nohup "$OWLY" standalone --monitor awdlmon0 --tap awdl0 --channel $CHANNEL --mac $MAC \
+      --name "$NAME" --peers-file $RUN/peers.txt >> $RUN/standalone.log 2>&1 < /dev/null &
+    echo $! > $RUN/standalone.pid
+    i=0; while [ ! -d /sys/class/net/awdl0 ] && [ $i -lt 25 ]; do sleep 0.2; i=$((i+1)); done
+    [ -d /sys/class/net/awdl0 ] || { say "ERR owly did not create awdl0"; cmd_off quiet; exit 6; }
+  fi
+  # watchdog: restores the stock driver and Wi-Fi if the app process disappears
+  if ! alive "$(pidf watchdog)"; then
+    nohup sh $B/mode.sh watchdog >> $LOG 2>&1 < /dev/null &
+    echo $! > $RUN/watchdog.pid
+  fi
+  say "on ok"
+}
+
+cmd_off() {
+  say "off"
+  stop_owly
+  ip link set awdlmon0 down 2>/dev/null
+  awdl_loaded && echo 0 > $P/awdl_enable 2>/dev/null
+  if awdl_loaded; then
+    reload $STOCK || { sleep 3; reload $STOCK; } || say "ERR stock insmod failed"
+  elif ! mod_loaded && [ -f $STOCK ]; then
+    insmod $STOCK 2>>$LOG; say "stock insmod rc=$?"   # driver was missing entirely (crashed halfway)
+  fi
+  was=1; [ -f $RUN/wifi_was_on ] && was=$(cat $RUN/wifi_was_on)
+  rm -f $RUN/wifi_was_on $RUN/peers.txt
+  if [ "$was" = 1 ]; then say "wifi enable"; svc wifi enable; fi
+  # only the watchdog's own pid file is removed here; the loop exits by itself
+  rm -f $RUN/watchdog.pid
+  [ "$1" = quiet ] || say "off done"
+}
+
+cmd_watchdog() {
+  gone=0
+  while true; do
+    sleep 5
+    [ -f $RUN/wifi_was_on ] || exit 0           # mode already off
+    if [ -n "$(pidof $PKG 2>/dev/null)" ]; then gone=0; else gone=$((gone+5)); fi
+    if [ $gone -ge 30 ]; then say "watchdog: app gone, restoring"; sh $B/mode.sh off; exit 0; fi
+  done
+}
+
+cmd_rx_start() {
+  m=${1:-ask}
+  killpid rx-hold; killpid rx; rm -f $RUN/rx.in
+  mkdir -p "$RECV"; : > $RUN/receive.log
+  echo $m > $RUN/rx.mode
+  if [ "$m" = auto ]; then
+    nohup "$OWLY" receive --iface awdl0 --name "$NAME" --dir "$RECV" --accept >> $RUN/receive.log 2>&1 < /dev/null &
+    echo $! > $RUN/rx.pid
+  else
+    mkfifo $RUN/rx.in; chmod 600 $RUN/rx.in
+    # keep the write end open so `owly receive` blocks waiting for answers
+    ( while true; do sleep 3600; done ) > $RUN/rx.in 2>/dev/null &
+    echo $! > $RUN/rx-hold.pid
+    nohup "$OWLY" receive --iface awdl0 --name "$NAME" --dir "$RECV" < $RUN/rx.in >> $RUN/receive.log 2>&1 &
+    echo $! > $RUN/rx.pid
+  fi
+  say "receiver $m started"
+}
+cmd_rx_stop() { killpid rx-hold; killpid rx; rm -f $RUN/rx.in $RUN/rx.mode; say "receiver stopped"; }
+cmd_rx_answer() { [ -p $RUN/rx.in ] && alive "$(pidf rx)" && printf '%s\n' "$1" > $RUN/rx.in && echo ok || { echo "no-receiver"; exit 1; }; }
+
+cmd_poll() {
+  rel=$(uname -r)
+  echo "kernel=$rel"
+  if awdl_loaded; then echo "driver=awdl"; elif mod_loaded; then echo "driver=stock"; else echo "driver=none"; fi
+  echo "awdl_enable=$(cat $P/awdl_enable 2>/dev/null)"
+  if ip link show awdlmon0 2>/dev/null | grep -q 'UP'; then echo mon=up; elif [ -d /sys/class/net/awdlmon0 ]; then echo mon=down; else echo mon=absent; fi
+  [ -d /sys/class/net/awdl0 ] && echo tap=up || echo tap=absent
+  alive "$(pidf standalone)" && echo owly=1 || echo owly=0
+  alive "$(pidf rx)" && echo rx=$(cat $RUN/rx.mode 2>/dev/null) || echo rx=off
+  echo "wifi_was_on=$(cat $RUN/wifi_was_on 2>/dev/null)"
+  echo "awdl_status=$(cat $P/awdl_status 2>/dev/null)"
+  echo "--peers"
+  tail -n 300 $RUN/standalone.log 2>/dev/null | grep '^peers:' | tail -n 1
+  echo "--staging"
+  for f in "$RECV"/.owly-staging-*; do [ -f "$f" ] && wc -c < "$f"; done
+  echo "--receive"
+  tail -c 3000 $RUN/receive.log 2>/dev/null
+  echo
+  echo "--end"
+}
+
+cmd_list() {
+  mkdir -p "$RECV"
+  for f in "$RECV"/*; do [ -f "$f" ] && stat -c '%s|%Y|%n' "$f"; done
+}
+
+case "$1" in
+  list) cmd_list ;;
+  on) cmd_on ;;
+  off) cmd_off ;;
+  watchdog) cmd_watchdog ;;
+  poll) cmd_poll ;;
+  rx-start) cmd_rx_start "$2" ;;
+  rx-stop) cmd_rx_stop ;;
+  rx-answer) cmd_rx_answer "$2" ;;
+  owly) shift; exec "$OWLY" "$@" ;;
+  *) echo "usage: $0 on|off|poll|rx-start|rx-stop|rx-answer|owly"; exit 1 ;;
+esac

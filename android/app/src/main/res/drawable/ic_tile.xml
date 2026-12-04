@@ -1,0 +1,7 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <!-- three concentric arcs + dot (AirDrop-like, drawn from scratch) -->
+    <path android:fillColor="#FFFFFF" android:pathData="M12,13.5a1.5,1.5 0,1 0,0.001 0z"/>
+    <path android:strokeColor="#FFFFFF" android:strokeWidth="1.8" android:strokeLineCap="round" android:pathData="M8.6,10.1a4.8,4.8 0,0 0,0 6.8M15.4,10.1a4.8,4.8 0,0 1,0 6.8"/>
+    <path android:strokeColor="#FFFFFF" android:strokeWidth="1.8" android:strokeLineCap="round" android:pathData="M5.9,7.4a8.6,8.6 0,0 0,0 12.2M18.1,7.4a8.6,8.6 0,0 1,0 12.2"/>
+</vector>

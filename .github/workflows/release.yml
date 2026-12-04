@@ -1,0 +1,42 @@
+name: release
+
+# Push a tag like v0.1.0 to publish a GitHub Release containing the kernel module, the userspace
+# binaries, the helper script and (if a successful android.yml run exists for the tagged commit) the APK.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  kernel:
+    uses: ./.github/workflows/kernel.yml
+  userspace:
+    uses: ./.github/workflows/userspace.yml
+
+  publish:
+    needs: [kernel, userspace]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Add the helper script and try to fetch the APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp userspace/airdrop-mode.sh dist/
+          # APK comes from android.yml (built separately); skip silently if there is no run for this commit.
+          run_id=$(gh run list --workflow android.yml --commit "$GITHUB_SHA" --status success --json databaseId --jq '.[0].databaseId' 2>/dev/null || true)
+          if [ -n "${run_id:-}" ]; then gh run download "$run_id" --dir apk-dl && find apk-dl -name '*.apk' -exec cp {} dist/ \; ; else echo "no android run for this commit; release has no APK"; fi
+          cd dist && sha256sum * > SHA256SUMS.txt && ls -l
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --generate-notes \
+            --notes-start-tag "" 2>/dev/null || gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --generate-notes

@@ -1,0 +1,81 @@
+name: kernel
+
+on:
+  push:
+    branches: [main]
+    paths: ["kernel/**", ".github/workflows/kernel.yml"]
+  pull_request:
+    paths: ["kernel/**", ".github/workflows/kernel.yml"]
+  workflow_dispatch:
+    inputs:
+      nothing_ref:
+        description: "Nothing kernel source commit/tag/branch to build against (default: the pinned C5.0-260924 commit). Set this after an OTA."
+        required: false
+        default: ""
+  workflow_call:
+
+env:
+  P3_WORK: /mnt/p3work
+  P3_OUT: ${{ github.workspace }}/out
+  NOTHING_REF: ${{ inputs.nothing_ref || '5f6161492828015935da9f041ca1b968fc00c88f' }}
+
+jobs:
+  build-ko:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space and prepare scratch dir
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          sudo apt-get clean
+          sudo mkdir -p "$P3_WORK" && sudo chown "$USER" "$P3_WORK"
+          df -h / /mnt
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq flex bc libssl-dev libelf-dev cpio rsync xz-utils lz4 zlib1g-dev python3 file
+
+      - name: Cache toolchain (clang-r510928 + build-tools)
+        uses: actions/cache@v4
+        with:
+          path: /mnt/p3work/tc
+          key: toolchain-r510928-${{ hashFiles('kernel/scripts/fetch_toolchain.sh') }}
+
+      - name: Cache Nothing kernel source
+        uses: actions/cache@v4
+        with:
+          path: /mnt/p3work/nothing
+          key: nothing-src-${{ env.NOTHING_REF }}-${{ hashFiles('kernel/scripts/fetch_source.sh') }}
+
+      - name: Fetch toolchain
+        run: bash kernel/scripts/fetch_toolchain.sh
+      - name: Fetch kernel source (sparse, pinned commit)
+        run: bash kernel/scripts/fetch_source.sh
+      - name: Configure kernel (stock config + vendor fragments) and synthesise Module.symvers
+        run: bash kernel/scripts/prep_kernel.sh
+      - name: Build qca_cld3_wcn7750.ko (patches 0001-0003 applied)
+        run: bash kernel/scripts/build_module.sh awdl
+      - name: Verify ABI against stock (fails the job on any mismatch)
+        run: bash kernel/scripts/verify_abi.sh awdl
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### qca_cld3_wcn7750 (AWDL) build"
+            echo "source ref: \`$NOTHING_REF\`"
+            echo '```'; cat out/*.sha256 2>/dev/null; echo '```'
+            if [ -f out/abi-report-awdl.json ]; then
+              python3 -c "import json;r=json.load(open('out/abi-report-awdl.json'));print('ABI status:',r['status']);[print(' ',k,v) for k,v in r['checks'].items()]"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qca_cld3_wcn7750-awdl
+          path: |
+            out/qca_cld3_wcn7750-awdl.ko
+            out/qca_cld3_wcn7750-awdl.ko.sha256
+            out/abi-report-awdl.json
+          if-no-files-found: warn

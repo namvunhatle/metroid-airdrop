@@ -1,0 +1,14 @@
+*.ko
+*.unstripped.ko
+stock/
+out/
+build/out/
+**/target/
+*.pcap
+*.pcapng
+*.tar.xz
+minidump*
+*.log
+.work/
+local.properties
+.gradle/

@@ -1,0 +1,75 @@
+diff --git a/core/hdd/src/wlan_hdd_main.c b/core/hdd/src/wlan_hdd_main.c
+--- a/core/hdd/src/wlan_hdd_main.c
++++ b/core/hdd/src/wlan_hdd_main.c
+@@ -3360,9 +3360,12 @@
+ static void hdd_awdl_on_driver_exit(struct hdd_context *hdd_ctx);
+ static bool hdd_awdl_mon_conc(struct hdd_adapter *adapter);
+ static bool hdd_awdl_mon_creating(void);
++static bool hdd_awdl_is_enabled(void);
++#define HDD_AWDL_ENABLED()	hdd_awdl_is_enabled()
+ #define HDD_AWDL_MON_CONC(a)	hdd_awdl_mon_conc(a)
+ #define HDD_AWDL_MON_CREATING()	hdd_awdl_mon_creating()
+ #else
++#define HDD_AWDL_ENABLED()	false
+ #define HDD_AWDL_MON_CONC(a)	false
+ #define HDD_AWDL_MON_CREATING()	false
+ #endif
+@@ -15248,6 +15251,12 @@
+ 		return;
+ 	}
+ 
++	/* AWDL mode keeps the psoc up even with no STA open */
++	if (HDD_AWDL_ENABLED()) {
++		hdd_info("AWDL enabled: psoc idle timer not started");
++		return;
++	}
++
+ 	hdd_debug("Starting psoc idle timer");
+ 
+ 	/* If PCIe gen speed change is requested, reduce idle shutdown
+diff --git a/core/hdd/src/wlan_hdd_awdl.h b/core/hdd/src/wlan_hdd_awdl.h
+--- a/core/hdd/src/wlan_hdd_awdl.h
++++ b/core/hdd/src/wlan_hdd_awdl.h
+@@ -35,6 +35,11 @@
+  * monitor ops/open path on sta_mon_conc/local_pkt_capture, which are not available
+  * on WCN7750 (no WLAN_DP_LOCAL_PKT_CAPTURE), so AWDL asserts it itself.
+  */
++static bool hdd_awdl_is_enabled(void)
++{
++	return READ_ONCE(hdd_awdl_enabled);
++}
++
+ static bool hdd_awdl_mon_creating(void)
+ {
+ 	return READ_ONCE(hdd_awdl_mon_creating_flag);
+@@ -435,6 +440,13 @@
+ 	mutex_lock(&hdd_awdl_lock);
+ 	ret = enable ? hdd_awdl_setup_locked(hdd_ctx)
+ 		     : hdd_awdl_teardown_locked(hdd_ctx);
++	if (!READ_ONCE(hdd_awdl_enabled)) {
++		/* AWDL was the only user (Wi-Fi off): let psoc idle out again */
++		rtnl_lock();
++		if (!hdd_is_any_interface_open(hdd_ctx))
++			hdd_psoc_idle_timer_start(hdd_ctx);
++		rtnl_unlock();
++	}
+ 	mutex_unlock(&hdd_awdl_lock);
+ 	return ret;
+ }
+diff --git a/core/hdd/src/wlan_hdd_nan_datapath.c b/core/hdd/src/wlan_hdd_nan_datapath.c
+--- a/core/hdd/src/wlan_hdd_nan_datapath.c
++++ b/core/hdd/src/wlan_hdd_nan_datapath.c
+@@ -1362,6 +1362,13 @@
+ 	params.is_add_virtual_iface = 1;
+ 
+ 	rtnl_lock();
++	/* Wi-Fi off => psoc idle-shut-down: restart it before creating NDI */
++	ret = hdd_trigger_psoc_idle_restart(hdd_ctx);
++	if (ret) {
++		rtnl_unlock();
++		hdd_err("AWDL: psoc idle restart failed (%d)", ret);
++		return ret;
++	}
+ 	ret = osif_vdev_sync_create_and_trans(wiphy_dev(hdd_ctx->wiphy), &sync);
+ 	if (ret) {
+ 		rtnl_unlock();

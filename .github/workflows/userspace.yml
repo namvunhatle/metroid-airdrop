@@ -1,0 +1,54 @@
+name: userspace
+
+on:
+  push:
+    branches: [main]
+    paths: ["userspace/**", "tools/**", ".github/workflows/userspace.yml"]
+  pull_request:
+    paths: ["userspace/**", "tools/**", ".github/workflows/userspace.yml"]
+  workflow_dispatch:
+  workflow_call:
+
+jobs:
+  owly:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq clang lld llvm
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/p3work-owly/omdrop-owl/target
+          key: owly-${{ hashFiles('userspace/patches/**', 'userspace/scripts/build_owly.sh') }}
+          restore-keys: owly-
+      - name: Build owly / owlyd / omdrop-owl (static aarch64-musl)
+        run: bash userspace/scripts/build_owly.sh "$PWD/out"
+      - name: Checksums
+        run: cd out && sha256sum *-aarch64-musl | tee SHA256SUMS-owly.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: owly-aarch64-musl
+          path: out/*
+
+  tools:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add aarch64-unknown-linux-musl
+      - name: Build awdlsniff, netblast, gate0probe (static aarch64-musl)
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: "-C linker=rust-lld -C linker-flavor=ld.lld -C target-feature=+crt-static -C link-self-contained=yes"
+        run: |
+          mkdir -p out
+          for t in awdlsniff netblast gate0probe; do
+            (cd tools/$t && cargo build --release --target aarch64-unknown-linux-musl)
+            cp tools/$t/target/aarch64-unknown-linux-musl/release/$t out/$t-aarch64-musl
+          done
+          cd out && sha256sum *-aarch64-musl | tee SHA256SUMS-tools.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tools-aarch64-musl
+          path: out/*

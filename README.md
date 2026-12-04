@@ -1,0 +1,91 @@
+# metroid-airdrop
+
+Native **AirDrop (AWDL)** on the **Nothing Phone (3)** (codename **Metroid**, SM8735, Wi-Fi WCN7750), without
+Apple hardware. A port of [Th0rgal/qualcomm-airdrop](https://github.com/Th0rgal/qualcomm-airdrop) (Razr 60 Ultra /
+WCN7851) to the Nothing Phone (3): patched Qualcomm WLAN driver + a userspace AWDL/AirDrop stack.
+
+> **Experimental. Needs a rooted phone. Only matches OS build `C5.0-260924` (kernel `6.6.127-android15-8`).**
+> After an OTA the module must be rebuilt. Not affiliated with Apple, Nothing or Qualcomm.
+
+## Status
+
+| Area | State |
+|---|---|
+| Driver builds from Nothing's open source, ABI identical to stock (vermagic, 527 symbol CRCs, struct sizes) | works |
+| AWDL RX/TX through firmware, Mac sees the phone as an AWDL peer and elects it master | works |
+| **Mac → phone** AirDrop, 78.5 MB, SHA-256 verified | works, **~218 KB/s** |
+| Phone shows up in Finder's AirDrop as "Nothing Phone 3" | works |
+| **Phone → Mac** | **blocked**: macOS opens its receiver only after a BLE wake advertisement; needs the Android app (`android/`) |
+| Speed | slow: legacy 6 Mbps TX, ~30% of phone→Mac packets arrive, no channel hopping |
+| Wi-Fi while AirDrop runs | **off**: WCN7750 has no DBS, so "AirDrop mode" is exclusive |
+| Boot persistence | none: temp root; the module lives in RAM and is gone after reboot |
+| Mac log `AWDL AF parse error` | seen, correlated with owly election changes, not fixed |
+
+## How it works
+
+```
+Mac/iPhone AWDL  <-- 2.4 GHz ch 6 -->  WCN7750 firmware  <-- patched qca_cld3 driver -->  awdlmon0 (radiotap monitor)
+                                                                                           │
+                                                           owly (AWDL node, static aarch64) ── TAP awdl0 ── AirDrop (owly send/receive)
+```
+
+1. `kernel/patches/` add a concurrent AWDL monitor interface (`awdlmon0`) and firmware RX filters to the WLAN driver
+   (0001 driver, 0002 monitor coexistence incl. the WCN7750 target-type fix, 0003 keeps the radio up with no station).
+2. `owly` (from [t4t5/omdrop-owl](https://github.com/t4t5/omdrop-owl), [seemoo-lab/owl](https://github.com/seemoo-lab/owl)
+   lineage) injects/receives frames on `awdlmon0`, runs the AWDL state machine and exposes an IPv6 TAP `awdl0`.
+3. `userspace/airdrop-mode.sh` switches the phone between normal Wi-Fi and AirDrop mode.
+
+Details and the debugging history: [docs/JOURNEY.md](docs/JOURNEY.md).
+
+## Layout
+
+| Path | Content |
+|---|---|
+| `kernel/patches/` | driver patches 0001–0003 (GPL-2.0) |
+| `kernel/scripts/` | fetch source/toolchain, config, Kbuild generator, build, ABI verification |
+| `kernel/abi/` | data derived from the stock module (CRC table, struct sizes, kernel config). **No Nothing binaries are included.** |
+| `userspace/` | `airdrop-mode.sh`, owly patches, owly build script |
+| `tools/` | `awdlsniff` (passive sniffer), `netblast` (UDP throughput), `gate0probe` |
+| `android/` | Android app (BLE wake beacon + root helper) |
+| `docs/` | building, technical journey |
+
+## Build
+
+See [docs/BUILDING.md](docs/BUILDING.md). CI (`kernel.yml`) builds the module on `ubuntu-latest` and fails if the ABI
+deviates from `kernel/abi/`; `userspace.yml` builds owly and the tools; pushing a `v*` tag publishes a release.
+
+## Install and use (root required)
+
+The module is loaded into RAM only; nothing is written to a partition.
+
+```bash
+adb push qca_cld3_wcn7750-awdl.ko /data/local/tmp/qca_cld3_wcn7750-wlan-awdl-v3.ko
+adb push userspace/airdrop-mode.sh /data/local/tmp/airdrop-mode && adb push owly-aarch64-musl /data/local/tmp/owly
+adb shell su -c 'chmod +x /data/local/tmp/airdrop-mode /data/local/tmp/owly'
+adb shell su -c '/data/local/tmp/airdrop-mode on'      # Wi-Fi off, AWDL driver loaded, awdlmon0 up
+adb shell su -c '/data/local/tmp/owly standalone --monitor awdlmon0 --tap awdl0 --channel 6 --mac 02:00:00:00:00:01 --name "Nothing Phone 3"'
+# on the phone, in a second shell: owly receive --iface awdl0 --dir /data/local/tmp/recv --accept
+# on the Mac: Finder > AirDrop (Everyone), drag a file to the phone
+adb shell su -c '/data/local/tmp/airdrop-mode off'     # stock driver back, Wi-Fi back
+```
+
+Recovery: `airdrop-mode off`, or simply reboot.
+
+## Safety
+
+- Loading a kernel module can crash the phone. An early build panicked the kernel (fixed); keep a way to reboot.
+- The module is built against one exact kernel; loading it on another build may fail or panic.
+- You are transmitting Apple-protocol frames on 2.4 GHz channel 6; use it on your own devices and respect local radio rules.
+- Wi-Fi is off during AirDrop mode. The tools do not touch partitions, but rooting itself is your responsibility.
+
+## Credits
+
+- [Th0rgal/qualcomm-airdrop](https://github.com/Th0rgal/qualcomm-airdrop) (MIT): the original Qualcomm AWDL driver patches, build scripts and userspace patches this project ports.
+- [NothingOSS/android_kernel_msm-6.6_nothing_sm8735](https://github.com/NothingOSS/android_kernel_msm-6.6_nothing_sm8735): Nothing's kernel/WLAN source (branch `sm8735/b/mr`, commit `5f61614…`).
+- [t4t5/omdrop-owl](https://github.com/t4t5/omdrop-owl) and [seemoo-lab/owl](https://github.com/seemoo-lab/owl) (OWL, Open Wireless Link): AWDL/AirDrop userspace implementation.
+- The research behind OWL ("One Billion Apples' Secret Sauce", Stute et al.), which reverse-engineered AWDL.
+
+## License
+
+MIT for our own code ([LICENSE](LICENSE)). Kernel patches are GPL-2.0-only ([kernel/LICENSE.md](kernel/LICENSE.md)).
+Upstream components keep their own licenses.

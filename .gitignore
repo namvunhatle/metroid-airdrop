@@ -12,3 +12,13 @@ minidump*
 .work/
 local.properties
 .gradle/
+
+# android
+android/.kotlin/
+android/**/build/
+android/.gradle/
+android/local.properties
+android/.idea/
+*.apk
+*.keystore
+*.jks

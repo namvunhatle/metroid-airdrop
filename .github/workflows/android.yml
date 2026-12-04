@@ -2,7 +2,8 @@ name: android
 
 # Builds the Metroid AirDrop APK. The kernel module and owly are NOT rebuilt here: they are
 # taken from the artifacts of the `kernel` and `userspace` workflows (latest successful run on
-# the same branch, or explicit run ids via workflow_dispatch).
+# the same branch, or explicit run ids via workflow_dispatch). If either workflow has no successful run yet,
+# the job fails fast with an explicit error (push kernel/userspace changes first, or pass run ids).
 on:
   push:
     branches: [main]
@@ -69,6 +70,8 @@ jobs:
           distribution: temurin
           java-version: "17"
       - uses: android-actions/setup-android@v3
+        with:
+          packages: ''   # the runner image already ships the SDK; the default 'tools' package no longer exists
       - uses: gradle/actions/setup-gradle@v4
 
       - name: Decode keystore (optional)

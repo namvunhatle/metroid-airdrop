@@ -10,8 +10,11 @@ mkdir -p "$WORK" "$OUT_DIR"
 command -v cargo >/dev/null || { curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --default-toolchain stable; . "$HOME/.cargo/env"; }
 rustup target add aarch64-unknown-linux-musl
 SRC="$WORK/omdrop-owl"
-[ -d "$SRC/.git" ] || git clone --depth 1 "$OMDROP_OWL_URL" "$SRC"
-git -C "$SRC" reset -q --hard HEAD; git -C "$SRC" clean -fdq
+if [ ! -d "$SRC/.git" ]; then   # $SRC may already exist (restored cargo target cache), so init in place instead of cloning
+  mkdir -p "$SRC"; git -C "$SRC" init -q; git -C "$SRC" remote add origin "$OMDROP_OWL_URL"
+  git -C "$SRC" fetch -q --depth 1 origin HEAD; git -C "$SRC" checkout -q -f FETCH_HEAD
+fi
+git -C "$SRC" reset -q --hard HEAD; git -C "$SRC" clean -fdq -e target
 for p in "$ROOT"/userspace/patches/upstream/*.patch; do git -C "$SRC" apply "$p"; done
 CLANG_BIN="${CLANG_BIN:-$(command -v clang-18 || command -v clang)}"
 AR_BIN="${AR_BIN:-$(command -v llvm-ar-18 || command -v llvm-ar)}"

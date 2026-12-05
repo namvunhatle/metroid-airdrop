@@ -1068,7 +1068,7 @@ diff --git a/core/hdd/src/wlan_hdd_nan_datapath.c b/core/hdd/src/wlan_hdd_nan_da
 diff --git a/core/wma/src/wma_awdl_bridge.h b/core/wma/src/wma_awdl_bridge.h
 --- a/core/wma/src/wma_awdl_bridge.h	1970-01-01 08:00:00
 +++ b/core/wma/src/wma_awdl_bridge.h	2026-12-04 21:17:56
-@@ -0,0 +1,989 @@
+@@ -0,0 +1,1038 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/*
 + * Concurrent SM8750 peach_v2 AWDL raw 802.11 TX bridge & RX MAC filter.
@@ -1101,6 +1101,8 @@ diff --git a/core/wma/src/wma_awdl_bridge.h b/core/wma/src/wma_awdl_bridge.h
 +static unsigned int awdl_mcs = 7;	/* 0..7; MCS 8/9 are refused (see awdl_mcs_set) */
 +static unsigned int awdl_nss = 1;
 +static unsigned int awdl_tx_bw;	/* 0=follow the vdev width, 20, or 80 (VHT only) */
++static unsigned int awdl_rate_adapt = 1;	/* 1=MCS follows the TX completion ratio, 0=fixed awdl_mcs */
++static unsigned int awdl_ra_mcs = 7;	/* MCS in use while awdl_rate_adapt=1 (<= awdl_mcs) */
 +static unsigned int awdl_attempts = 3;
 +static unsigned int awdl_amsdu;		/* 0=off, 1=single-wrap, 2=multi-MSDU */
 +static unsigned int awdl_amsdu_max = 5;
@@ -1175,6 +1177,8 @@ diff --git a/core/wma/src/wma_awdl_bridge.h b/core/wma/src/wma_awdl_bridge.h
 +};
 +module_param_cb(awdl_mcs, &awdl_mcs_ops, &awdl_mcs, 0644);
 +MODULE_PARM_DESC(awdl_mcs, "AWDL QoS Data MCS index when awdl_phy!=0 (0..7, default 7)");
++module_param(awdl_rate_adapt, uint, 0644);
++MODULE_PARM_DESC(awdl_rate_adapt, "AWDL VHT rate adaptation within MCS 0..awdl_mcs from TX completion status (0=fixed awdl_mcs, default 1)");
 +module_param(awdl_tx_bw, uint, 0644);
 +MODULE_PARM_DESC(awdl_tx_bw, "AWDL VHT TX bandwidth: 0=follow vdev width, 20 or 80 MHz");
 +module_param(awdl_nss, uint, 0644);
@@ -1281,6 +1285,44 @@ diff --git a/core/wma/src/wma_awdl_bridge.h b/core/wma/src/wma_awdl_bridge.h
 +static atomic64_t awdl_tx_dropped = ATOMIC64_INIT(0);
 +static atomic64_t awdl_tx_amsdu_frames = ATOMIC64_INIT(0);
 +static atomic64_t awdl_tx_last_status = ATOMIC64_INIT(-1);
++static atomic_t awdl_ra_n = ATOMIC_INIT(0);	/* completions in the current window */
++static atomic_t awdl_ra_ok = ATOMIC_INIT(0);	/* of which status==0 */
++static atomic_t awdl_ra_up = ATOMIC_INIT(0);	/* consecutive clean windows */
++
++#define AWDL_RA_WINDOW	64
++
++/* Window-based rate control: >=95% ok twice in a row -> MCS+1; <70% ok -> MCS-1
++ * (floor 0, ceiling awdl_mcs <= 7). Counts only; no allocation, safe from the
++ * completion context.
++ */
++static void awdl_ra_note(bool ok)
++{
++	unsigned int cap, cur, pct, n_ok;
++
++	if (!READ_ONCE(awdl_rate_adapt))
++		return;
++	if (ok)
++		atomic_inc(&awdl_ra_ok);
++	if (atomic_inc_return(&awdl_ra_n) != AWDL_RA_WINDOW)
++		return;
++	n_ok = atomic_xchg(&awdl_ra_ok, 0);
++	atomic_set(&awdl_ra_n, 0);
++	pct = n_ok * 100 / AWDL_RA_WINDOW;
++	cap = min(READ_ONCE(awdl_mcs), AWDL_MCS_MAX);
++	cur = min(READ_ONCE(awdl_ra_mcs), cap);
++	if (pct < 70 && cur > 0) {
++		cur--;
++		atomic_set(&awdl_ra_up, 0);
++	} else if (pct >= 95 && cur < cap) {
++		if (atomic_inc_return(&awdl_ra_up) >= 2) {
++			cur++;
++			atomic_set(&awdl_ra_up, 0);
++		}
++	} else {
++		atomic_set(&awdl_ra_up, 0);
++	}
++	WRITE_ONCE(awdl_ra_mcs, cur);
++}
 +
 +static void awdl_bridge_worker(struct work_struct *work);
 +static DECLARE_WORK(awdl_bridge_work, awdl_bridge_worker);
@@ -1327,6 +1369,7 @@ diff --git a/core/wma/src/wma_awdl_bridge.h b/core/wma/src/wma_awdl_bridge.h
 +	(void)tx_compl_params;
 +	atomic64_set(&awdl_tx_last_status, (long long)status);
 +	atomic64_inc(&awdl_tx_completed);
++	awdl_ra_note(status == 0);
 +	if (buf)
 +		cds_packet_free(buf);
 +	awdl_bridge_done();
@@ -1406,9 +1449,11 @@ diff --git a/core/wma/src/wma_awdl_bridge.h b/core/wma/src/wma_awdl_bridge.h
 +		if (ok) {
 +			consume_skb(fol[i]->skb);
 +			atomic64_inc(&awdl_tx_completed);
++			awdl_ra_note(true);
 +		} else {
 +			dev_kfree_skb_any(fol[i]->skb);
 +			atomic64_inc(&awdl_tx_dropped);
++			awdl_ra_note(false);
 +		}
 +		wlan_objmgr_vdev_release_ref(fol[i]->vdev, WLAN_MGMT_NB_ID);
 +		kfree(fol[i]);
@@ -1591,6 +1636,9 @@ diff --git a/core/wma/src/wma_awdl_bridge.h b/core/wma/src/wma_awdl_bridge.h
 +		if (data[0] == 0x88 && data[1] == 0x00) {
 +			unsigned int phy = READ_ONCE(awdl_phy);
 +			unsigned int mcs = min(READ_ONCE(awdl_mcs), AWDL_MCS_MAX);
++
++			if (READ_ONCE(awdl_rate_adapt))
++				mcs = min(READ_ONCE(awdl_ra_mcs), mcs);
 +
 +			/* VHT is 5 GHz only; keep OFDM on 2.4 GHz */
 +			if (phy == 3 && item->freq < 3000)
@@ -2032,7 +2080,7 @@ diff --git a/core/wma/src/wma_awdl_bridge.h b/core/wma/src/wma_awdl_bridge.h
 +	spin_unlock_irqrestore(&awdl_rx_filter_lock, flags);
 +
 +	scnprintf(buf, len,
-+		  "tx_acc=%lld tx_sub=%lld tx_cmp=%lld tx_drop=%lld tx_pend=%lld tx_amsdu=%lld tx_st=%lld rx_flt=%u/%u(%d)",
++		  "tx_acc=%lld tx_sub=%lld tx_cmp=%lld tx_drop=%lld tx_pend=%lld tx_amsdu=%lld tx_st=%lld ra_mcs=%u rx_flt=%u/%u(%d)",
 +		  (long long)atomic64_read(&awdl_tx_accepted),
 +		  (long long)atomic64_read(&awdl_tx_submitted),
 +		  (long long)atomic64_read(&awdl_tx_completed),
@@ -2040,6 +2088,7 @@ diff --git a/core/wma/src/wma_awdl_bridge.h b/core/wma/src/wma_awdl_bridge.h
 +		  (long long)atomic64_read(&awdl_tx_pending),
 +		  (long long)atomic64_read(&awdl_tx_amsdu_frames),
 +		  (long long)atomic64_read(&awdl_tx_last_status),
++		  READ_ONCE(awdl_ra_mcs),
 +		  rx_armed, rx_active, rx_reply);
 +}
 +

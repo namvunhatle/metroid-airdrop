@@ -912,7 +912,7 @@ diff --git a/core/hdd/src/wlan_hdd_main.c b/core/hdd/src/wlan_hdd_main.c
 diff --git a/core/hdd/src/wlan_hdd_nan_datapath.c b/core/hdd/src/wlan_hdd_nan_datapath.c
 --- a/core/hdd/src/wlan_hdd_nan_datapath.c	2026-12-04 21:17:03
 +++ b/core/hdd/src/wlan_hdd_nan_datapath.c	2026-12-04 21:17:56
-@@ -47,6 +47,22 @@
+@@ -47,6 +47,28 @@
  #include "wlan_dp_ucfg_api.h"
  #include "wlan_hdd_sysfs.h"
  #include "wlan_hdd_stats.h"
@@ -925,12 +925,18 @@ diff --git a/core/hdd/src/wlan_hdd_nan_datapath.c b/core/hdd/src/wlan_hdd_nan_da
 +{
 +	uint8_t seg0, sec;
 +
-+	if (!hdd_awdl_ndi_creating ||
-+	    !hdd_awdl_ndi_bw80(cfg->oper_ch_freq, &seg0, &sec))
++	if (!hdd_awdl_ndi_creating)
 +		return;
++	if (!hdd_awdl_ndi_bw80(cfg->oper_ch_freq, &seg0, &sec)) {
++		pr_info("AWDL: NDI start_bss freq=%u stays at 20 MHz (width=%u)\n",
++			cfg->oper_ch_freq, cfg->vht_channel_width);
++		return;
++	}
 +	cfg->vht_channel_width = CH_WIDTH_80MHZ;
 +	cfg->center_freq_seg0 = seg0;
 +	cfg->sec_ch_offset = sec;
++	pr_info("AWDL: NDI start_bss freq=%u width=80 seg0=%u sec_ch_offset=%u\n",
++		cfg->oper_ch_freq, seg0, sec);
 +}
  
  /**
@@ -1068,7 +1074,7 @@ diff --git a/core/hdd/src/wlan_hdd_nan_datapath.c b/core/hdd/src/wlan_hdd_nan_da
 diff --git a/core/wma/src/wma_awdl_bridge.h b/core/wma/src/wma_awdl_bridge.h
 --- a/core/wma/src/wma_awdl_bridge.h	1970-01-01 08:00:00
 +++ b/core/wma/src/wma_awdl_bridge.h	2026-12-04 21:17:56
-@@ -0,0 +1,1046 @@
+@@ -0,0 +1,1102 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/*
 + * Concurrent SM8750 peach_v2 AWDL raw 802.11 TX bridge & RX MAC filter.
@@ -1308,20 +1314,40 @@ diff --git a/core/wma/src/wma_awdl_bridge.h b/core/wma/src/wma_awdl_bridge.h
 +	n_ok = atomic_xchg(&awdl_ra_ok, 0);
 +	atomic_set(&awdl_ra_n, 0);
 +	pct = n_ok * 100 / AWDL_RA_WINDOW;
++	atomic_inc(&awdl_ra_win);
++	atomic_set(&awdl_ra_lastpct, (int)pct);
 +	cap = min(READ_ONCE(awdl_mcs), AWDL_MCS_MAX);
 +	cur = min(READ_ONCE(awdl_ra_mcs), cap);
 +	if (pct < 70 && cur > 0) {
 +		cur--;
++		atomic_inc(&awdl_ra_dn);
 +		atomic_set(&awdl_ra_up, 0);
 +	} else if (pct >= 95 && cur < cap) {
 +		if (atomic_inc_return(&awdl_ra_up) >= 2) {
 +			cur++;
++			atomic_inc(&awdl_ra_upn);
 +			atomic_set(&awdl_ra_up, 0);
 +		}
 +	} else {
 +		atomic_set(&awdl_ra_up, 0);
 +	}
 +	WRITE_ONCE(awdl_ra_mcs, cur);
++}
++
++/* RA debug: completion status histogram by frame class. status = htt tx status
++ * (0 ok, 1 discard, 2 no_ack, 3 drop, others clamped to 7).
++ */
++enum { AWDL_RC_UCAST, AWDL_RC_UCAST_NOACK, AWDL_RC_MCAST, AWDL_RC_OTHER,
++       AWDL_RC_FOLLOW_OK, AWDL_RC_FOLLOW_BAD, AWDL_RC_N };
++static atomic_t awdl_st_hist[AWDL_RC_N][8];
++static atomic_t awdl_ra_win = ATOMIC_INIT(0);
++static atomic_t awdl_ra_dn = ATOMIC_INIT(0);
++static atomic_t awdl_ra_upn = ATOMIC_INIT(0);
++static atomic_t awdl_ra_lastpct = ATOMIC_INIT(-1);
++
++static void awdl_st_note(unsigned int cls, uint32_t status)
++{
++	atomic_inc(&awdl_st_hist[cls][min_t(uint32_t, status, 7u)]);
 +}
 +
 +static void awdl_bridge_worker(struct work_struct *work);
@@ -1375,8 +1401,16 @@ diff --git a/core/wma/src/wma_awdl_bridge.h b/core/wma/src/wma_awdl_bridge.h
 +	if (buf && qdf_nbuf_len(buf) >= 10) {
 +		const uint8_t *d = qdf_nbuf_data(buf);
 +
-+		if (d[0] == 0x88 && d[1] == 0x00 && !(d[4] & 1u))
++		if (d[0] == 0x88 && d[1] == 0x00 && !(d[4] & 1u)) {
++			bool noack = qdf_nbuf_len(buf) >= 26 && (d[24] & 0x60) == 0x20;
++
++			awdl_st_note(noack ? AWDL_RC_UCAST_NOACK : AWDL_RC_UCAST, status);
 +			awdl_ra_note(status == 0);
++		} else if (d[0] == 0x88 && d[1] == 0x00) {
++			awdl_st_note(AWDL_RC_MCAST, status);
++		} else {
++			awdl_st_note(AWDL_RC_OTHER, status);
++		}
 +	}
 +	if (buf)
 +		cds_packet_free(buf);
@@ -1457,10 +1491,12 @@ diff --git a/core/wma/src/wma_awdl_bridge.h b/core/wma/src/wma_awdl_bridge.h
 +		if (ok) {
 +			consume_skb(fol[i]->skb);
 +			atomic64_inc(&awdl_tx_completed);
++			awdl_st_note(AWDL_RC_FOLLOW_OK, 0);
 +			awdl_ra_note(true);
 +		} else {
 +			dev_kfree_skb_any(fol[i]->skb);
 +			atomic64_inc(&awdl_tx_dropped);
++			awdl_st_note(AWDL_RC_FOLLOW_BAD, 0);
 +			awdl_ra_note(false);
 +		}
 +		wlan_objmgr_vdev_release_ref(fol[i]->vdev, WLAN_MGMT_NB_ID);
@@ -2113,6 +2149,32 @@ diff --git a/core/wma/src/wma_awdl_bridge.h b/core/wma/src/wma_awdl_bridge.h
 +};
 +module_param_cb(awdl_tx_stats, &awdl_tx_stats_ops, NULL, 0444);
 +MODULE_PARM_DESC(awdl_tx_stats, "AWDL TX bridge and RX MAC filter counters");
++
++static int awdl_ra_dbg_get(char *buf, const struct kernel_param *kp)
++{
++	static const char * const nm[AWDL_RC_N] = {
++		"ucast", "ucast_noack", "mcast", "other", "fol_ok", "fol_bad" };
++	int n = 0, c, st;
++
++	(void)kp;
++	for (c = 0; c < AWDL_RC_N; c++) {
++		n += scnprintf(buf + n, PAGE_SIZE - n, "%s:", nm[c]);
++		for (st = 0; st < 8; st++)
++			n += scnprintf(buf + n, PAGE_SIZE - n, " %d",
++				       atomic_read(&awdl_st_hist[c][st]));
++		n += scnprintf(buf + n, PAGE_SIZE - n, "\n");
++	}
++	n += scnprintf(buf + n, PAGE_SIZE - n, "ra win=%d dn=%d up=%d lastpct=%d mcs=%u\n",
++		       atomic_read(&awdl_ra_win), atomic_read(&awdl_ra_dn),
++		       atomic_read(&awdl_ra_upn), atomic_read(&awdl_ra_lastpct),
++		       READ_ONCE(awdl_ra_mcs));
++	return n;
++}
++static const struct kernel_param_ops awdl_ra_dbg_ops = {
++	.get = awdl_ra_dbg_get,
++};
++module_param_cb(awdl_ra_dbg, &awdl_ra_dbg_ops, NULL, 0444);
++MODULE_PARM_DESC(awdl_ra_dbg, "AWDL TX completion status histogram per frame class (st 0..7) and RA window stats");
 +
 +#endif /* _WMA_AWDL_BRIDGE_H_ */
 diff --git a/core/wma/src/wma_data.c b/core/wma/src/wma_data.c

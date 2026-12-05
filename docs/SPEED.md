@@ -48,4 +48,15 @@ it does not describe what firmware received. Firmware accepted the start (no fal
 
 - MCS 8/9 on the phone TX side are blocked.
 - 80 MHz applies to 5 GHz blocks only; channel 6 stays 20 MHz.
-- Real AirDrop speed with these builds still has to be measured through the app.
+- Phone to Mac is still far slower than Mac to phone: the phone sends one frame at a time (no A-MPDU, issue #10) and does not follow the AWDL schedule yet (#8).
+
+## AirDrop through the app
+
+Channel 149, VHT80, VHT MCS 7, Mac idle, about 50 MB file, both directions completed:
+
+| Direction | Before (20 MHz) | VHT80 |
+|---|---|---|
+| Mac to phone | ~500 KB/s | ~1.9-2.3 MB/s (50 MB in ~25 s) |
+| Phone to Mac | ~72 KB/s | ~265 KB/s, estimated from the interface byte counters |
+
+`ra_mcs` stayed at 7 and `tx_drop` at 0 in both runs.

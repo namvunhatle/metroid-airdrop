@@ -1101,7 +1101,7 @@ diff --git a/core/wma/src/wma_awdl_bridge.h b/core/wma/src/wma_awdl_bridge.h
 +static unsigned int awdl_mcs = 7;	/* 0..7; MCS 8/9 are refused (see awdl_mcs_set) */
 +static unsigned int awdl_nss = 1;
 +static unsigned int awdl_tx_bw;	/* 0=follow the vdev width, 20, or 80 (VHT only) */
-+static unsigned int awdl_rate_adapt = 1;	/* 1=MCS follows the TX completion ratio, 0=fixed awdl_mcs */
++static unsigned int awdl_rate_adapt;	/* 1=MCS follows the TX completion ratio, 0=fixed awdl_mcs (default) */
 +static unsigned int awdl_ra_mcs = 7;	/* MCS in use while awdl_rate_adapt=1 (<= awdl_mcs) */
 +static unsigned int awdl_attempts = 3;
 +static unsigned int awdl_amsdu;		/* 0=off, 1=single-wrap, 2=multi-MSDU */
@@ -1178,7 +1178,7 @@ diff --git a/core/wma/src/wma_awdl_bridge.h b/core/wma/src/wma_awdl_bridge.h
 +module_param_cb(awdl_mcs, &awdl_mcs_ops, &awdl_mcs, 0644);
 +MODULE_PARM_DESC(awdl_mcs, "AWDL QoS Data MCS index when awdl_phy!=0 (0..7, default 7)");
 +module_param(awdl_rate_adapt, uint, 0644);
-+MODULE_PARM_DESC(awdl_rate_adapt, "AWDL VHT rate adaptation within MCS 0..awdl_mcs from TX completion status (0=fixed awdl_mcs, default 1)");
++MODULE_PARM_DESC(awdl_rate_adapt, "AWDL VHT rate adaptation within MCS 0..awdl_mcs from TX completion status (0=fixed awdl_mcs, default 0)");
 +module_param(awdl_tx_bw, uint, 0644);
 +MODULE_PARM_DESC(awdl_tx_bw, "AWDL VHT TX bandwidth: 0=follow vdev width, 20 or 80 MHz");
 +module_param(awdl_nss, uint, 0644);

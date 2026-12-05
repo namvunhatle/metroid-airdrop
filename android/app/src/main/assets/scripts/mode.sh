@@ -145,7 +145,7 @@ cmd_rx_start() {
   else
     mkfifo $RUN/rx.in; chmod 600 $RUN/rx.in
     # keep the write end open so `owly receive` blocks waiting for answers
-    ( while true; do sleep 3600; done ) > $RUN/rx.in 2>/dev/null &
+    ( while true; do sleep 3600; done ) > $RUN/rx.in 2>/dev/null < /dev/null &
     echo $! > $RUN/rx-hold.pid
     nohup "$OWLY" receive --iface awdl0 --name "$NAME" --dir "$RECV" < $RUN/rx.in >> $RUN/receive.log 2>&1 &
     echo $! > $RUN/rx.pid

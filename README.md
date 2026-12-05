@@ -15,8 +15,8 @@ WCN7851) to the Nothing Phone (3): patched Qualcomm WLAN driver + a userspace AW
 | AWDL RX/TX through firmware, Mac sees the phone as an AWDL peer and elects it master | works |
 | **Mac → phone** AirDrop, 78.5 MB, SHA-256 verified | works, **~218 KB/s** |
 | Phone shows up in Finder's AirDrop as "Nothing Phone 3" | works |
-| **Phone → Mac** | **blocked** without a BLE wake advertisement (macOS opens its receiver only after hearing it). The Android app in `android/` is meant to send it, but it is **untested on the phone** |
-| Android app (`android/`: root helper, AirDrop-mode tile, BLE beacon, embeds the `.ko` + owly) | builds in CI; **untested on a device** |
+| **Phone → Mac** AirDrop through the Android app (with its BLE wake beacon), SHA-256 verified | works (small files tested; slow) |
+| Android app (`android/`: one-screen UI, share sheet, Accept/Decline notifications, auto-off, BLE beacon, embeds the `.ko` + owly) | builds in CI; tested on the phone (mode on/off, Mac → phone, phone → Mac) |
 | Speed | slow: legacy 6 Mbps TX, ~30% of phone→Mac packets arrive, no channel hopping |
 | Wi-Fi while AirDrop runs | **off**: WCN7750 has no DBS, so "AirDrop mode" is exclusive |
 | Boot persistence | none: temp root; the module lives in RAM and is gone after reboot |
@@ -84,7 +84,7 @@ adb install metroid-airdrop.apk
 
 The app needs root (it loads the module and starts owly through `su`) and asks for Bluetooth / Nearby-devices
 permission for the BLE wake beacon. The APK embeds the same `.ko` and owly as the Release. Debug-signed unless the
-repository has a signing keystore secret. Untested on a real device so far.
+repository has a signing keystore secret. A CI-signed APK replaces a locally signed one only after uninstalling it, so grant root to the app again after that.
 
 ## Safety
 

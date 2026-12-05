@@ -5,108 +5,128 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.provider.DocumentsContract
-import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import com.namvunhatle.metroidairdrop.ui.*
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+    private var openFolderRequested by mutableStateOf(false)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         Engine.init(this)
+        openFolderRequested = intent?.getBooleanExtra(EXTRA_OPEN_FOLDER, false) == true
         setContent { AppTheme { Root() } }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_OPEN_FOLDER, false)) openFolderRequested = true
     }
 
     override fun onStart() {
         super.onStart()
         Engine.recheck()
         Engine.refreshReceived()
+        Engine.scanIfStale()
     }
-
-    private fun name(uri: Uri): String = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
-        if (it.moveToFirst()) it.getString(0) else null
-    } ?: uri.lastPathSegment ?: "file"
 
     @Composable
     private fun Root() {
         val s by Engine.state.collectAsStateWithLifecycle()
-        var tab by remember { mutableIntStateOf(0) }
-        var picked by remember { mutableStateOf<List<Pair<Uri, String>>>(emptyList()) }
-        var selected by remember { mutableStateOf<Peer?>(null) }
         val t = UI.t
+        var pickFor by remember { mutableStateOf<Peer?>(null) }
+        var confirmWifi by remember { mutableStateOf(false) }
 
         val perms = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { }
         LaunchedEffect(Unit) {
             perms.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS, Manifest.permission.BLUETOOTH_ADVERTISE, Manifest.permission.BLUETOOTH_CONNECT))
         }
-        val chooser = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-            picked = uris.map { it to name(it) }
-        }
+        LaunchedEffect(openFolderRequested) { if (openFolderRequested) { openFolder(); openFolderRequested = false } }
 
-        Column(Modifier.fillMaxSize().background(t.background).systemBarsPadding()) {
-            Box(Modifier.weight(1f)) {
-                when (tab) {
-                    0 -> HomeScreen(s, onToggle = { Engine.toggle() }, onName = { Engine.setDeviceName(it) })
-                    1 -> SendScreen(
-                        s, picked, selected,
-                        onPick = { chooser.launch(arrayOf("*/*")) },
-                        onSelect = { selected = it }, onScan = { Engine.scan() },
-                        onSend = { Engine.send(selected, picked.map { it.first }) },
-                        onCancel = { Engine.cancelSend() }, onClear = { Engine.clearSend() },
-                    )
-                    else -> ReceiveScreen(
-                        s, onMode = { Engine.setReceiveMode(it) }, onMinutes = { Engine.setAutoMinutes(it) },
-                        onAnswer = { Engine.answer(it) }, onOpenFolder = { openFolder() },
-                    )
-                }
+        val chooser = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+            val peer = pickFor; pickFor = null
+            val data = r.data ?: return@rememberLauncherForActivityResult
+            val uris = buildList {
+                data.clipData?.let { c -> for (i in 0 until c.itemCount) add(c.getItemAt(i).uri) }
+                data.data?.let { if (it !in this) add(it) }
             }
-            USeparator()
-            Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("Home", "Send", "Receive").forEachIndexed { i, label ->
-                    val on = tab == i
-                    Box(
-                        Modifier.weight(1f).heightIn(min = 44.dp).clickable { tab = i },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(label, style = if (on) Type.bodyMedium else Type.body, color = if (on) t.foreground else t.mutedForeground)
-                            Spacer(Modifier.height(4.dp))
-                            Box(Modifier.width(20.dp).height(2.dp).background(if (on) t.primary else t.background))
-                        }
-                    }
-                }
+            if (peer != null && uris.isNotEmpty()) lifecycleScope.launch {
+                val files = Engine.prepareFiles(uris)
+                if (files.isNotEmpty()) Engine.send(peer, files)
             }
         }
 
-        val inc = s.incoming
-        if (inc != null && inc.needsAnswer && tab != 2) {
+        val actions = HomeActions(
+            onToggle = { if (!s.modeOn && !s.wifiAck) confirmWifi = true else Engine.toggle() },
+            onName = { Engine.setDeviceName(it) },
+            onPeer = { p -> pickFor = p; chooser.launch(pickerIntent()) },
+            onCancelSend = { Engine.cancelSend() },
+            onRescan = { Engine.scan() },
+            onOpen = { f -> lifecycleScope.launch { Engine.stageReceived(f.name)?.let { view(it, f.name) } } },
+            onShare = { f -> lifecycleScope.launch { Engine.stageReceived(f.name)?.let { share(it, f.name) } } },
+            onOpenFolder = { openFolder() },
+            onAnswer = { Engine.answer(it) },
+            onIdle = { Engine.setIdleMinutes(it) },
+            onAutoTrust = { Engine.setAutoTrust(it) },
+            onForget = { Engine.forgetTrusted() },
+        )
+
+        Box(Modifier.fillMaxSize().background(t.background).systemBarsPadding()) { HomeScreen(s, actions) }
+
+        if (confirmWifi) {
             AlertDialog(
-                onDismissRequest = {},
+                onDismissRequest = { confirmWifi = false },
                 containerColor = t.background,
-                title = { Text("${inc.sender} wants to send", style = Type.cardTitle, color = t.foreground) },
+                title = { Text("Turn Wi-Fi off?", style = Type.cardTitle, color = t.foreground) },
                 text = {
                     Text(
-                        (if (inc.files.size == 1) inc.files[0] else "${inc.files.size} files") + if (inc.totalBytes > 0) " · ${fmtSize(inc.totalBytes)}" else "",
+                        "This phone's Wi-Fi chip can't do AirDrop and Wi-Fi at the same time. Wi-Fi is switched off while AirDrop is on, " +
+                            "and it comes back when you turn AirDrop off.",
                         style = Type.body, color = t.mutedForeground,
                     )
                 },
-                confirmButton = { UButton("Accept", { Engine.answer(true) }) },
-                dismissButton = { UButton("Decline", { Engine.answer(false) }, variant = BtnVariant.Outline) },
+                confirmButton = { UButton("Turn on AirDrop", { Engine.ackWifi(); confirmWifi = false; Engine.turnOn() }) },
+                dismissButton = { UButton("Cancel", { confirmWifi = false }, variant = BtnVariant.Outline) },
             )
+        }
+    }
+
+    private fun pickerIntent() = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+        addCategory(Intent.CATEGORY_OPENABLE)
+        type = "*/*"
+        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+        putExtra(DocumentsContract.EXTRA_INITIAL_URI, DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:Download"))
+    }
+
+    private fun mime(name: String) =
+        MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase()) ?: "*/*"
+
+    private fun view(uri: Uri, name: String) {
+        runCatching {
+            startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime(name)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+        }
+    }
+
+    private fun share(uri: Uri, name: String) {
+        runCatching {
+            startActivity(Intent.createChooser(
+                Intent(Intent.ACTION_SEND).setType(mime(name)).putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), null,
+            ))
         }
     }
 
@@ -115,4 +135,6 @@ class MainActivity : ComponentActivity() {
         runCatching { startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, DocumentsContract.Document.MIME_TYPE_DIR).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
             .onFailure { runCatching { startActivity(Intent(android.app.DownloadManager.ACTION_VIEW_DOWNLOADS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }
     }
+
+    companion object { const val EXTRA_OPEN_FOLDER = "open_folder" }
 }

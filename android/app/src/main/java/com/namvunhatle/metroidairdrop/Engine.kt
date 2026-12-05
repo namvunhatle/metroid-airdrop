@@ -23,27 +23,33 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.security.MessageDigest
 
-enum class ReceiveMode(val label: String) { OFF("Off"), ASK("Ask"), AUTO("Auto-accept") }
-
 data class Compat(val checked: Boolean = false, val ok: Boolean = false, val kernel: String = "", val module: String = "", val message: String = "")
 data class ReceivedFile(val name: String, val size: Long, val timeMs: Long)
-data class SendUi(val phase: Phase = Phase.IDLE, val message: String = "", val progress: Float? = null, val elapsedS: Int = 0) {
+data class SendUi(
+    val phase: Phase = Phase.IDLE,
+    val peerKey: String? = null,
+    val peerName: String = "",
+    val message: String = "",
+    val progress: Float? = null,
+    val elapsedS: Int = 0,
+    val fileLabel: String = "",
+    val totalBytes: Long = 0,
+) {
     enum class Phase { IDLE, PREPARING, SENDING, DONE, FAILED }
 }
 
 data class UiState(
+    val polled: Boolean = false,              // false until the first look at the phone finished (UI shows a skeleton)
     val rootState: Boolean? = null,           // null = not asked yet
     val compat: Compat = Compat(),
     val modeOn: Boolean = false,
     val busy: String? = null,                 // "Turning AirDrop on…"
+    val startedByShare: Boolean = false,      // the share sheet switched the mode on (so it may offer to switch it off)
     val driver: String = "unknown",           // awdl | stock | none | unknown
     val mon: String = "absent",
     val tap: String = "absent",
     val owly: Boolean = false,
-    val awdlPeers: List<Peer> = emptyList(),
-    val rxMode: ReceiveMode = ReceiveMode.ASK,
-    val autoMinutes: Int = 10,
-    val autoLeftS: Int = 0,
+    val awdlPeerCount: Int = 0,
     val deviceName: String = "",
     val incoming: Incoming? = null,
     val rxProgress: Float? = null,
@@ -55,6 +61,11 @@ data class UiState(
     val bleStatus: String = "",
     val error: String? = null,
     val log: List<String> = emptyList(),
+    val wifiAck: Boolean = false,
+    val idleMin: Int = 10,                    // 0 = never
+    val idleLeftS: Int = 0,
+    val autoTrust: Boolean = false,
+    val trusted: Set<String> = emptySet(),
 )
 
 /** Process-wide owner of everything root-related. UI, tile and service all talk to this. */
@@ -72,10 +83,12 @@ object Engine {
     private var pollJob: Job? = null
     private var sendJob: Job? = null
     @Volatile private var sendProc: Process? = null
-    private var autoUntil = 0L
     private var answeredKey: String? = null
     private var notifiedKey: String? = null
     private var lastReceivedCount = -1
+    @Volatile private var lastActivity = System.currentTimeMillis()
+    private val seen = linkedMapOf<String, Peer>()
+    private const val PEER_TTL_MS = 60_000L
 
     private val prefs get() = app.getSharedPreferences("metroid", Context.MODE_PRIVATE)
 
@@ -86,8 +99,10 @@ object Engine {
         _state.update {
             it.copy(
                 deviceName = name,
-                rxMode = runCatching { ReceiveMode.valueOf(prefs.getString("rx", "ASK")!!) }.getOrDefault(ReceiveMode.ASK),
-                autoMinutes = prefs.getInt("auto_min", 10),
+                wifiAck = prefs.getBoolean("wifi_ack", false),
+                idleMin = prefs.getInt("idle_min", 10),
+                autoTrust = prefs.getBoolean("auto_trust", false),
+                trusted = prefs.getStringSet("trusted", emptySet())!!.toSet(),
             )
         }
         Notifier.ensureChannels(app)
@@ -97,8 +112,10 @@ object Engine {
     private fun log(msg: String) {
         Log.i(TAG, msg)
         val line = "${java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())} $msg"
-        _state.update { it.copy(log = (it.log + line).takeLast(60)) }
+        _state.update { it.copy(log = (it.log + line).takeLast(80)) }
     }
+
+    private fun touch() { lastActivity = System.currentTimeMillis() }
 
     // ---------------------------------------------------------------- settings
 
@@ -109,30 +126,29 @@ object Engine {
         // takes effect the next time AirDrop mode is switched on
     }
 
-    fun setAutoMinutes(m: Int) {
-        prefs.edit().putInt("auto_min", m).apply()
-        _state.update { it.copy(autoMinutes = m) }
-        if (_state.value.rxMode == ReceiveMode.AUTO && _state.value.modeOn) setReceiveMode(ReceiveMode.AUTO)
+    fun ackWifi() { prefs.edit().putBoolean("wifi_ack", true).apply(); _state.update { it.copy(wifiAck = true) } }
+
+    fun setIdleMinutes(m: Int) {
+        prefs.edit().putInt("idle_min", m).apply(); touch()
+        _state.update { it.copy(idleMin = m) }
+        if (_state.value.modeOn) Notifier.updateMode(app, _state.value)
     }
 
-    fun setReceiveMode(m: ReceiveMode) {
-        prefs.edit().putString("rx", m.name).apply()
-        _state.update { it.copy(rxMode = m, incoming = null, rxProgress = null) }
-        if (_state.value.modeOn) scope.launch { opLock.withLock { applyReceiver() } }
+    fun setAutoTrust(on: Boolean) { prefs.edit().putBoolean("auto_trust", on).apply(); _state.update { it.copy(autoTrust = on) } }
+
+    fun forgetTrusted() { prefs.edit().remove("trusted").apply(); _state.update { it.copy(trusted = emptySet()) } }
+
+    private fun trust(name: String) {
+        val set = _state.value.trusted + Peer.keyFor(name, null)
+        prefs.edit().putStringSet("trusted", set).apply()
+        _state.update { it.copy(trusted = set) }
     }
 
+    /** The receiver always runs while the mode is on. Each request is answered from a notification (or auto-accepted for known senders). */
     private suspend fun applyReceiver() {
-        val s = _state.value
         answeredKey = null
-        when (s.rxMode) {
-            ReceiveMode.OFF -> { script("rx-stop"); autoUntil = 0 }
-            ReceiveMode.ASK -> { script("rx-start ask"); autoUntil = 0 }
-            ReceiveMode.AUTO -> {
-                autoUntil = System.currentTimeMillis() + s.autoMinutes * 60_000L
-                script("rx-start auto")
-            }
-        }
-        log("receiver: ${s.rxMode.label}")
+        script("rx-start ask")
+        log("receiver started")
     }
 
     // ---------------------------------------------------------------- root plumbing
@@ -172,11 +188,25 @@ object Engine {
         return md.digest().joinToString("") { "%02x".format(it) }
     }
 
+    private val managers = mapOf(
+        "me.weishu.kernelsu" to "KernelSU Manager", "com.rifsxd.ksunext" to "KernelSU Next", "com.sukisu.ultra" to "SukiSU Ultra",
+        "me.bmax.apatch" to "APatch", "com.topjohnwu.magisk" to "Magisk",
+    )
+
+    private fun rootMessage(): String {
+        val pm = app.packageManager
+        val have = managers.entries.firstOrNull { e -> runCatching { pm.getPackageInfo(e.key, 0) }.isSuccess }?.value
+        return if (have != null) "Root was denied. Open $have, find Metroid AirDrop under Superuser and allow it, then come back."
+        else "Root was denied and no root manager app is installed. KernelSU only gives root to apps on its allowlist " +
+            "(/data/adb/ksu/.allowlist), which is normally edited by the KernelSU Manager app; `ksud` on this phone cannot add an app. " +
+            "Install a manager (KernelSU Manager, KernelSU Next, SukiSU or APatch) and allow Metroid AirDrop under Superuser."
+    }
+
     /** Checks root + kernel/module match. Never loads anything. */
     suspend fun checkCompat() {
         val uname = Root.run("uname -r", 15_000)
         if (uname.code == Root.NO_ROOT || (!uname.ok && uname.code != Root.TIMEOUT && uname.text.contains("denied", true))) {
-            _state.update { it.copy(rootState = false, compat = Compat(true, false, message = "Root access was denied or is unavailable. Grant root to this app in your root manager (KernelSU/Magisk) and try again.")) }
+            _state.update { it.copy(rootState = false, compat = Compat(true, false, message = rootMessage())) }
             return
         }
         if (!uname.ok) {
@@ -256,16 +286,19 @@ object Engine {
 
     fun toggle() { if (_state.value.modeOn) turnOff() else turnOn() }
 
-    fun turnOn() {
+    /** [fromShare]: the share sheet asked for it, so it may offer to switch the mode off again when it is done. */
+    fun turnOn(fromShare: Boolean = false) {
         scope.launch {
             opLock.withLock {
                 if (_state.value.modeOn || _state.value.busy != null) return@withLock
-                _state.update { it.copy(busy = "Turning AirDrop on…", error = null) }
+                touch()
+                _state.update { it.copy(busy = "Turning AirDrop on…", error = null, startedByShare = fromShare) }
+                var ok = false
                 try {
                     checkCompat()
                     if (!_state.value.compat.ok) { _state.update { it.copy(error = _state.value.compat.message) }; return@withLock }
                     if (!installPayload()) return@withLock
-                    _state.update { it.copy(busy = "Turning Wi-Fi off, loading AWDL driver…") }
+                    _state.update { it.copy(busy = "Switching Wi-Fi off and loading the AWDL driver…") }
                     val r = script("on", 90_000)
                     log("mode on rc=${r.code} ${r.text.trim().lines().lastOrNull().orEmpty()}")
                     if (!r.ok) {
@@ -278,11 +311,14 @@ object Engine {
                     _state.update { it.copy(modeOn = true) }
                     applyReceiver()
                     startPolling()
+                    ok = true
                 } finally {
                     _state.update { it.copy(busy = null) }
                 }
+                if (!ok) _state.update { it.copy(startedByShare = false) }
             }
             poll()
+            if (_state.value.modeOn) scan()
         }
     }
 
@@ -291,17 +327,17 @@ object Engine {
         return when {
             r.code == Root.TIMEOUT -> "Timed out while switching AirDrop on. The original driver and Wi-Fi were restored."
             r.code == 5 || t.contains("ERR compat") -> "Compatibility check failed: ${t.lines().firstOrNull { it.contains("ERR compat") }.orEmpty().removePrefix("ERR compat FAIL ")}. Rebuild the module for this firmware (see README). Nothing was changed on the phone."
-            r.code == 3 -> "Loading the AWDL kernel module failed (insmod). The original driver and Wi-Fi were restored. See the log below."
+            r.code == 3 -> "Loading the AWDL kernel module failed (insmod). The original driver and Wi-Fi were restored. See Diagnostics."
             else -> "AirDrop mode failed (code ${r.code}): ${t.trim().lines().lastOrNull().orEmpty()}. The original driver and Wi-Fi were restored."
         }
     }
 
-    fun turnOff() {
+    fun turnOff(reason: String? = null) {
         scope.launch {
             sendJob?.cancel(); sendProc?.destroyForcibly()
             BleWake.stop()
             opLock.withLock {
-                _state.update { it.copy(busy = "Restoring driver and Wi-Fi…") }
+                _state.update { it.copy(busy = "Restoring the original driver and Wi-Fi…") }
                 try {
                     val r = script("off", 120_000)
                     log("mode off rc=${r.code}")
@@ -313,8 +349,10 @@ object Engine {
                 } finally {
                     pollJob?.cancel(); pollJob = null
                     ModeService.stop(app)
-                    _state.update { it.copy(busy = null, modeOn = false, awdlPeers = emptyList(), incoming = null, rxProgress = null, nearby = emptyList(), scannedOnce = false, send = SendUi()) }
+                    seen.clear()
+                    _state.update { it.copy(busy = null, modeOn = false, startedByShare = false, awdlPeerCount = 0, incoming = null, rxProgress = null, nearby = emptyList(), scannedOnce = false, send = SendUi(), idleLeftS = 0) }
                     Notifier.cancelIncoming(app)
+                    if (reason != null) Notifier.info(app, "AirDrop turned off", reason)
                 }
             }
             syncFromDevice()
@@ -323,10 +361,11 @@ object Engine {
 
     /** Called on app start: adopt whatever state the phone is really in. */
     suspend fun syncFromDevice() {
-        val p = pollRaw() ?: return
+        val p = pollRaw()
+        if (p == null) { _state.update { it.copy(polled = true) }; return }
         val on = p.kv["awdl_enable"] == "1" && p.kv["owly"] == "1"
-        _state.update { it.copy(rootState = true, modeOn = on) }
-        if (on) { ModeService.start(app); startPolling() }
+        _state.update { it.copy(rootState = true, modeOn = on, polled = true) }
+        if (on) { touch(); ModeService.start(app); startPolling() }
         applyPoll(p)
     }
 
@@ -362,23 +401,32 @@ object Engine {
         return Poll(kv, peers.toString(), staging, rx.toString())
     }
 
+    private var lastAwdl: List<Peer> = emptyList()
+
     private fun applyPoll(p: Poll) {
-        val awdl = Parsers.awdlPeers(p.peers)
+        lastAwdl = Parsers.awdlPeers(p.peers)
         val inc = Parsers.incoming(p.receive)
         val pending = inc?.takeIf { it.key != answeredKey }
         val staged = p.staging.sum()
         val progress = if (inc != null && !inc.needsAnswer && inc.totalBytes > 0) (staged.toFloat() / inc.totalBytes).coerceIn(0f, 1f) else null
-        val left = if (autoUntil > 0) ((autoUntil - System.currentTimeMillis()) / 1000).toInt().coerceAtLeast(0) else 0
+        if (inc != null || staged > 0) touch()
         _state.update {
             it.copy(
                 driver = p.kv["driver"] ?: "unknown", mon = p.kv["mon"] ?: "absent", tap = p.kv["tap"] ?: "absent",
-                owly = p.kv["owly"] == "1", awdlPeers = awdl,
-                incoming = pending, rxProgress = progress, autoLeftS = left, bleStatus = BleWake.lastResult,
+                owly = p.kv["owly"] == "1", awdlPeerCount = lastAwdl.size,
+                incoming = pending, rxProgress = progress, bleStatus = BleWake.lastResult,
             )
         }
         if (pending != null && pending.needsAnswer && notifiedKey != pending.key) {
             notifiedKey = pending.key
-            Notifier.incoming(app, pending)
+            val s = _state.value
+            if (s.autoTrust && Peer.keyFor(pending.sender, null) in s.trusted) {
+                log("auto-accepting ${pending.sender} (known device)")
+                answer(true)
+                Notifier.info(app, "Receiving from ${pending.sender}", "Accepted automatically")
+            } else {
+                Notifier.incoming(app, pending)
+            }
         }
         if (inc == null) { Notifier.cancelIncoming(app); answeredKey = null }
     }
@@ -403,17 +451,30 @@ object Engine {
             return
         }
         applyPoll(p)
-        // auto-accept window elapsed -> fall back to Ask
-        if (autoUntil in 1..System.currentTimeMillis() && _state.value.rxMode == ReceiveMode.AUTO) {
-            log("auto-accept window over; switching to Ask")
-            setReceiveMode(ReceiveMode.ASK)
-        }
         val files = listReceived()
         if (files.size != lastReceivedCount) {
-            if (lastReceivedCount >= 0 && files.size > lastReceivedCount) Notifier.received(app, files.first().name)
+            if (lastReceivedCount >= 0 && files.size > lastReceivedCount) {
+                touch()
+                Notifier.received(app, files.take(files.size - lastReceivedCount).map { it.name })
+            }
             lastReceivedCount = files.size
         }
-        _state.update { it.copy(received = files) }
+        _state.update { it.copy(received = files, polled = true) }
+        idleCheck()
+    }
+
+    private fun idleCheck() {
+        val s = _state.value
+        if (!s.modeOn || s.busy != null) return
+        val active = s.send.phase == SendUi.Phase.SENDING || s.send.phase == SendUi.Phase.PREPARING || s.scanning || s.incoming != null || s.rxProgress != null
+        if (active) touch()
+        if (s.idleMin <= 0) { if (s.idleLeftS != 0) _state.update { it.copy(idleLeftS = 0) }; return }
+        val left = (s.idleMin * 60_000L - (System.currentTimeMillis() - lastActivity)) / 1000
+        _state.update { it.copy(idleLeftS = left.toInt().coerceAtLeast(0)) }
+        if (left <= 0) {
+            log("idle for ${s.idleMin} min; turning AirDrop off")
+            turnOff("It was idle for ${s.idleMin} min. The original driver and Wi-Fi are back.")
+        }
     }
 
     private suspend fun listReceived(): List<ReceivedFile> {
@@ -430,12 +491,36 @@ object Engine {
     fun answer(accept: Boolean) {
         val inc = _state.value.incoming ?: return
         answeredKey = inc.key
+        touch()
+        if (accept) trust(inc.sender)
         _state.update { it.copy(incoming = if (accept) inc.copy(needsAnswer = false) else null) }
         Notifier.cancelIncoming(app)
         scope.launch { val r = script(if (accept) "rx-answer y" else "rx-answer n", 10_000); log("answer ${if (accept) "accept" else "decline"} rc=${r.code}") }
     }
 
+    // ---------------------------------------------------------------- opening received files
+
+    /** Copies a received file (readable only by root) into the app cache and returns a content uri for it. */
+    suspend fun stageReceived(name: String): Uri? {
+        val dir = File(app.cacheDir, "open").apply { mkdirs() }
+        dir.listFiles()?.forEach { it.delete() }
+        dir.setReadable(true, false); dir.setExecutable(true, false)
+        val dst = File(dir, name)
+        val r = Root.run("cp -f ${Root.q("$RECV_DIR/$name")} ${Root.q(dst.path)} && chmod 666 ${Root.q(dst.path)}", 30_000)
+        if (!r.ok || !dst.exists()) { log("stage $name failed: ${r.text.trim().take(120)}"); return null }
+        return androidx.core.content.FileProvider.getUriForFile(app, "${app.packageName}.files", dst)
+    }
+
     // ---------------------------------------------------------------- nearby / send
+
+    /** Scans only if the last scan is older than [maxAgeMs]. */
+    fun scanIfStale(maxAgeMs: Long = 45_000) {
+        val s = _state.value
+        if (!s.modeOn || s.scanning || s.busy != null || s.send.phase == SendUi.Phase.SENDING) return
+        if (!s.scannedOnce || System.currentTimeMillis() - lastScanAt > maxAgeMs) scan()
+    }
+
+    @Volatile private var lastScanAt = 0L
 
     fun scan() {
         if (!_state.value.modeOn || _state.value.scanning) return
@@ -447,10 +532,11 @@ object Engine {
                 val name = _state.value.deviceName
                 val r = script("owly browse --iface awdl0 --name ${Root.q(name)} --no-ble --seconds 10", 40_000)
                 log("browse rc=${r.code}: ${r.text.lines().filter { it.isNotBlank() }.takeLast(4).joinToString(" | ")}")
-                val found = Parsers.merge(Parsers.browse(r.text.lines()), _state.value.awdlPeers)
-                // AWDL-only peers are shown too (no AirDrop name yet), after the named ones
-                val extras = _state.value.awdlPeers.filter { p -> found.none { it.mac == p.mac } }.map { it.copy(name = "", viaAirDrop = false) }
-                _state.update { it.copy(nearby = found + extras, scannedOnce = true, bleStatus = BleWake.lastResult) }
+                val now = System.currentTimeMillis()
+                Parsers.merge(Parsers.browse(r.text.lines()), lastAwdl).forEach { seen[it.key] = it.copy(lastSeen = now) }
+                seen.entries.removeAll { now - it.value.lastSeen > PEER_TTL_MS }
+                lastScanAt = now
+                _state.update { it.copy(nearby = seen.values.sortedBy { p -> p.title.lowercase() }, scannedOnce = true, bleStatus = BleWake.lastResult) }
             } finally {
                 BleWake.stop()
                 _state.update { it.copy(scanning = false) }
@@ -463,59 +549,82 @@ object Engine {
             if (it.moveToFirst()) it.getString(0) else null
         } ?: uri.lastPathSegment?.substringAfterLast('/') ?: "file"
 
-    fun send(peer: Peer?, uris: List<Uri>) {
-        if (!_state.value.modeOn || uris.isEmpty()) return
+    /** Copies the chosen uris into the app's outbox right away (a share sheet's uri grant only lasts while it is open). */
+    suspend fun prepareFiles(uris: List<Uri>): List<File> = withContext(Dispatchers.IO) {
+        val out = File(app.cacheDir, "outbox").apply { deleteRecursively(); mkdirs() }
+        out.setReadable(true, false); out.setExecutable(true, false)
+        uris.mapIndexedNotNull { i, u ->
+            runCatching {
+                val n = displayName(u).replace('/', '_')
+                val f = File(out, if (File(out, n).exists()) "$i-$n" else n)
+                app.contentResolver.openInputStream(u)!!.use { s -> f.outputStream().use { s.copyTo(it) } }
+                f.setReadable(true, false); f
+            }.getOrNull()
+        }
+    }
+
+    private fun fileLabel(files: List<File>) = if (files.size == 1) files[0].name else "${files.size} files"
+
+    fun send(peer: Peer, files: List<File>) {
+        if (!_state.value.modeOn || files.isEmpty()) return
         sendJob?.cancel()
+        touch()
+        val total = files.sumOf { it.length() }
+        val label = fileLabel(files)
         sendJob = scope.launch {
-            _state.update { it.copy(send = SendUi(SendUi.Phase.PREPARING, "Preparing files…"), error = null) }
-            val out = File(app.cacheDir, "outbox").apply { deleteRecursively(); mkdirs() }
-            val files = withContext(Dispatchers.IO) {
-                uris.mapIndexedNotNull { i, u ->
-                    runCatching {
-                        val n = displayName(u).replace('/', '_')
-                        val f = File(out, if (File(out, n).exists()) "$i-$n" else n)
-                        app.contentResolver.openInputStream(u)!!.use { s -> f.outputStream().use { s.copyTo(it) } }
-                        f.setReadable(true, false); f
-                    }.getOrNull()
-                }
-            }
-            if (files.isEmpty()) { _state.update { it.copy(send = SendUi(SendUi.Phase.FAILED, "Could not read the selected files.")) }; return@launch }
-            out.setReadable(true, false); out.setExecutable(true, false)
-            val total = files.sumOf { it.length() }
             BleWake.start(app)
-            _state.update { it.copy(bleStatus = BleWake.lastResult) }
+            _state.update { it.copy(bleStatus = BleWake.lastResult, error = null) }
             val started = System.currentTimeMillis()
-            _state.update { it.copy(send = SendUi(SendUi.Phase.SENDING, "Looking for ${peer?.title ?: "a receiver"}…")) }
+            fun ui(phase: SendUi.Phase, msg: String, progress: Float? = null) =
+                SendUi(phase, peer.key, peer.title, msg, progress, ((System.currentTimeMillis() - started) / 1000).toInt(), label, total)
+            _state.update { it.copy(send = ui(SendUi.Phase.SENDING, "Waiting for ${peer.title}…")) }
             val target = when {
-                peer?.mac != null -> "--mac ${peer.mac}"
-                !peer?.name.isNullOrBlank() -> "--to ${Root.q(peer!!.name)}"
+                peer.mac != null -> "--mac ${peer.mac}"
+                peer.name.isNotBlank() -> "--to ${Root.q(peer.name)}"
                 else -> ""
             }
             val cmd = "${env()} sh $SCRIPT owly send --iface awdl0 --name ${Root.q(_state.value.deviceName)} --no-ble --seconds 60 $target " +
                 files.joinToString(" ") { Root.q(it.path) }
             val timeout = 120_000L + total / 100_000L * 2_000L // ~50 KB/s worst case
-            val tick = launch { while (isActive) { delay(1000); _state.update { s -> if (s.send.phase == SendUi.Phase.SENDING) s.copy(send = s.send.copy(elapsedS = ((System.currentTimeMillis() - started) / 1000).toInt())) else s } } }
+            val tick = launch {
+                while (isActive) {
+                    delay(1000); touch()
+                    _state.update { s -> if (s.send.phase == SendUi.Phase.SENDING) s.copy(send = s.send.copy(elapsedS = ((System.currentTimeMillis() - started) / 1000).toInt())) else s }
+                }
+            }
             val lines = mutableListOf<String>()
             val pct = Regex("""(\d{1,3})\s*%""")
             val r = withContext(Dispatchers.IO) {
                 Root.runBlocking(cmd, timeout) { l ->
                     lines += l
                     val m = pct.findAll(l).lastOrNull()?.groupValues?.get(1)?.toIntOrNull()
-                    _state.update { s -> s.copy(send = s.send.copy(message = l.trim().take(120).ifBlank { s.send.message }, progress = m?.let { it / 100f } ?: s.send.progress)) }
+                    if (m != null) _state.update { s -> s.copy(send = s.send.copy(progress = m / 100f)) }
                 }
             }
             tick.cancel()
             BleWake.stop()
-            log("send rc=${r.code}: ${lines.filter { it.isNotBlank() }.takeLast(3).joinToString(" | ")}")
-            val last = lines.lastOrNull { it.isNotBlank() }?.trim().orEmpty()
-            _state.update {
-                it.copy(
-                    bleStatus = BleWake.lastResult,
-                    send = if (r.ok) SendUi(SendUi.Phase.DONE, "Sent ${files.size} file(s) · ${total / 1024} KB", 1f, ((System.currentTimeMillis() - started) / 1000).toInt())
-                    else SendUi(SendUi.Phase.FAILED, if (r.code == Root.TIMEOUT) "Timed out." else last.ifBlank { "Send failed (code ${r.code})." }),
-                )
-            }
-            out.deleteRecursively()
+            touch()
+            val joined = lines.filter { it.isNotBlank() }
+            log("send rc=${r.code}: ${joined.takeLast(3).joinToString(" | ")}")
+            val result = if (r.ok) ui(SendUi.Phase.DONE, "Sent $label · ${fmtBytes(total)}", 1f)
+            else ui(SendUi.Phase.FAILED, failureReason(r, joined, peer))
+            _state.update { it.copy(bleStatus = BleWake.lastResult, send = result) }
+            File(app.cacheDir, "outbox").deleteRecursively()
+            if (r.ok) { delay(8_000); _state.update { s -> if (s.send.phase == SendUi.Phase.DONE && s.send.peerKey == peer.key) s.copy(send = SendUi()) else s } }
+        }
+    }
+
+    private fun failureReason(r: Root.Out, lines: List<String>, peer: Peer): String {
+        val all = lines.joinToString(" ").lowercase()
+        val last = lines.lastOrNull()?.trim().orEmpty()
+        return when {
+            r.code == Root.TIMEOUT -> "Timed out. ${peer.title} did not respond."
+            "declin" in all || "rejected" in all -> "${peer.title} declined the files."
+            "withdrawn" in all -> "The request was cancelled."
+            "no receiver" in all || "not found" in all || "couldn't find" in all || "could not find" in all || "no airdrop" in all ->
+                "Couldn't reach ${peer.title}. Open AirDrop there and choose Everyone."
+            last.isNotBlank() -> last.take(140)
+            else -> "Send failed (code ${r.code})."
         }
     }
 
@@ -529,4 +638,11 @@ object Engine {
     fun clearSend() { _state.update { it.copy(send = SendUi()) } }
     fun dismissError() { _state.update { it.copy(error = null) } }
     fun recheck() { scope.launch { checkCompat() } }
+
+    fun fmtBytes(b: Long): String = when {
+        b < 1024 -> "$b B"
+        b < 1024 * 1024 -> "${"%.0f".format(b / 1024.0)} KB"
+        b < 1024L * 1024 * 1024 -> "${"%.1f".format(b / 1048576.0)} MB"
+        else -> "${"%.2f".format(b / 1073741824.0)} GB"
+    }
 }

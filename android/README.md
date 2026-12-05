@@ -6,10 +6,12 @@ sends files to nearby Apple devices and receives their files. UI follows shadcn/
 It wraps the kernel module and `owly` userspace from this repository; it does not work without them.
 
 ## Features
-- **AirDrop mode** switch: loads the patched Wi-Fi driver, starts `owly`, shows driver / `awdlmon0` / peers.
-- **Send**: pick files (system picker), scan for nearby devices, pick one, send, with elapsed time and progress.
+- **One screen**: a big AirDrop switch, "Visible as <name>" (tap to rename), **Nearby** devices, **Received** files, and a collapsed **Diagnostics & settings** section (root, driver, `awdlmon0`, `owly`, kernel, compat check, activity log).
+- **Send from any app**: Share → **Metroid AirDrop** opens a bottom sheet. It turns AirDrop on if needed, lists nearby devices, sends with progress on the device row, and offers to turn AirDrop off again if it turned it on.
+- **Send from the app**: tap a nearby device → system file picker (opens in Downloads, multi-select) → send.
   A Bluetooth LE "AirDrop wake" beacon (Apple Continuity, type 0x05) is broadcast while scanning and sending so Macs and iPhones open their receiver.
-- **Receive**: Off / Ask (Accept/Decline dialog + notification) / Auto-accept for 5, 10 or 30 minutes (then back to Ask). Files go to `Downloads/AirDrop`.
+- **Receive without opening the app**: while AirDrop is on, an incoming request shows a heads-up notification "<name> wants to send N files · size" with **Accept** / **Decline** (works on the lock screen). Finished transfers notify "Saved to Download/AirDrop". Optional auto-accept from devices you accepted before.
+- **Mode lifecycle**: an ongoing notification "AirDrop is on · Wi-Fi off" with **Turn off**; AirDrop turns itself off after 1/5/10/30 min idle (default 10) or never, restoring the stock driver and Wi-Fi.
 - **Quick Settings tile** to toggle the mode.
 - **Safety**: refuses to load the module unless the phone matches what the ABI was verified against (`kernel/abi/supported.json`): `uname -r` is a known kernel, the stock `/vendor_dlkm` `qca_cld3_wcn7750.ko` and `cfg80211.ko` have the recorded sha256, and our `.ko` vermagic equals the stock wlan module's (enforced by the root script; GKI vendor modules never match `uname -r`); every root command has a timeout; turning off, a failed start, an app crash, or the app process disappearing (root-side watchdog, ~30 s) restores the stock driver and Wi-Fi.
 

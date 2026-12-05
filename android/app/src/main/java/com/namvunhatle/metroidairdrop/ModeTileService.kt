@@ -38,6 +38,14 @@ class ModeTileService : TileService() {
 
     override fun onClick() {
         Engine.init(this)
+        val st = Engine.state.value
+        // The first time, the user must see the "Wi-Fi will be turned off" confirmation, which lives in the app.
+        if (!st.modeOn && !st.wifiAck) {
+            val i = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (Build.VERSION.SDK_INT >= 34) startActivityAndCollapse(PendingIntent.getActivity(this, 0, i, PendingIntent.FLAG_IMMUTABLE))
+            else @Suppress("DEPRECATION") startActivityAndCollapse(i)
+            return
+        }
         Engine.toggle()
     }
 }

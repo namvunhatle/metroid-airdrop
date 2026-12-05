@@ -1,0 +1,27 @@
+diff --git a/crates/owly-cli/src/airdrop.rs b/crates/owly-cli/src/airdrop.rs
+index c7d9627..813d7ca 100644
+--- a/crates/owly-cli/src/airdrop.rs
++++ b/crates/owly-cli/src/airdrop.rs
+@@ -694,13 +694,20 @@ async fn browse_receivers(
+     loop {
+         let event = tokio::select! {
+             event = browse.events.recv() => event,
+-            () = tokio::time::sleep_until(deadline) => return Ok(()),
++            () = tokio::time::sleep_until(deadline) => {
++                eprintln!("mdns: browse ended with the time up");
++                return Ok(());
++            }
+         };
+         let Some(BrowseEvent::Found(found)) = event else {
+             continue;
+         };
+         let addr = SocketAddrV6::new(found.addr, found.port, 0, iface.index);
+-        match sender.discover(addr).await {
++        let started = std::time::Instant::now();
++        eprintln!("mdns: found {} at {addr}, asking /Discover", found.instance);
++        let result = sender.discover(addr).await;
++        eprintln!("mdns: /Discover for {} took {} ms", found.instance, started.elapsed().as_millis());
++        match result {
+             Ok(Some(receiver)) => {
+                 let listed = Listed {
+                     instance: found.instance,

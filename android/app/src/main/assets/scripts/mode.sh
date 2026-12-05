@@ -22,7 +22,10 @@ LOG=$RUN/mode.log
 NAME=${MA_NAME:-Nothing Phone 3}
 RECV=${MA_RECV:-/sdcard/Download/AirDrop}
 PKG=${MA_PKG:-com.namvunhatle.metroidairdrop}
-CHANNEL=6
+# Preferred AWDL channel: 149 (5 GHz, UNII-3; allowed indoors in Vietnam, not DFS). If the 5 GHz start fails, `on`
+# tears everything down and retries on channel 6 (2.4 GHz). MA_CHANNEL=6|44|149 overrides the preferred channel.
+PREF=${MA_CHANNEL:-149}
+CHANNEL=$PREF
 MAC=02:17:f2:60:00:02
 export HOME=$B/home XDG_STATE_HOME=$B/state
 
@@ -77,6 +80,39 @@ compat_check() {
 }
 cmd_check() { compat_check; }
 
+# start_awdl CH: set awdl_freq BEFORE enable / awdlmon0 up (changing it while awdlmon0 is up jams TX), start owly,
+# then verify carrier + TX moving + owly alive. Returns 3 insmod, 4 enable/mon, 6 owly, 7 no carrier/TX.
+start_awdl() {
+  CHANNEL=$1; rm -f $RUN/channel_fallback; echo $CHANNEL > $RUN/channel
+  if ! awdl_loaded; then reload "$KO" || return 3; sleep 3; fi
+  echo $CHANNEL > $P/awdl_freq 2>/dev/null; say "awdl_freq=$(cat $P/awdl_freq 2>/dev/null) (channel $CHANNEL)"
+  case $CHANNEL in 6) want=2437;; 44) want=5220;; 149) want=5745;; *) want=$CHANNEL;; esac
+  [ "$(cat $P/awdl_freq 2>/dev/null)" = "$want" ] || { say "awdl_freq not accepted"; return 4; }
+  echo 1 > $P/awdl_enable
+  [ "$(cat $P/awdl_enable 2>/dev/null)" = 1 ] || { say "awdl_enable failed"; return 4; }
+  ip link set awdlmon0 up || { say "awdlmon0 up failed"; return 4; }
+  say "awdl up"
+  if ! alive "$(pidf standalone)"; then
+    : > $RUN/standalone.log
+    nohup "$OWLY" standalone --monitor awdlmon0 --tap awdl0 --channel $CHANNEL --mac $MAC \
+      --name "$NAME" --peers-file $RUN/peers.txt >> $RUN/standalone.log 2>&1 < /dev/null &
+    echo $! > $RUN/standalone.pid
+    i=0; while [ ! -d /sys/class/net/awdl0 ] && [ $i -lt 25 ]; do sleep 0.2; i=$((i+1)); done
+    [ -d /sys/class/net/awdl0 ] || { say "owly did not create awdl0"; return 6; }
+  fi
+  # health: carrier up, owly alive, tx_acc advancing within a few seconds
+  t0=$(tx_acc); sleep 4; t1=$(tx_acc)
+  [ "$(cat /sys/class/net/awdlmon0/carrier 2>/dev/null)" = 1 ] || { say "awdlmon0 no carrier"; return 7; }
+  alive "$(pidf standalone)" || { say "owly exited"; return 6; }
+  [ "${t1:-0}" -gt "${t0:-0}" ] || { say "tx_acc not moving ($t0 -> $t1)"; return 7; }
+  say "channel $CHANNEL healthy (tx_acc $t0 -> $t1)"; return 0
+}
+tx_acc() { sed -n 's/.* tx_acc=\([0-9]*\).*/\1/p' $P/awdl_status 2>/dev/null; }
+teardown_awdl() {
+  killpid standalone; ip link set awdlmon0 down 2>/dev/null
+  awdl_loaded && echo 0 > $P/awdl_enable 2>/dev/null
+}
+
 cmd_on() {
   [ -f "$KO" ] && [ -x "$OWLY" ] || { say "ERR payload missing"; exit 2; }
   c=$(compat_check) || { say "ERR compat $c"; exit 5; }
@@ -85,19 +121,14 @@ cmd_on() {
     if [ "$(settings get global wifi_on 2>/dev/null)" = "0" ]; then echo 0 > $RUN/wifi_was_on; else echo 1 > $RUN/wifi_was_on; fi
   fi
   say "wifi disable"; svc wifi disable; sleep 4
-  if ! awdl_loaded; then reload "$KO" || { say "ERR insmod failed"; cmd_off quiet; exit 3; }; sleep 3; fi
-  echo 1 > $P/awdl_enable
-  [ "$(cat $P/awdl_enable 2>/dev/null)" = 1 ] || { say "ERR awdl_enable failed"; cmd_off quiet; exit 4; }
-  ip link set awdlmon0 up || { say "ERR awdlmon0 up failed"; cmd_off quiet; exit 4; }
-  say "awdl up"
-  if ! alive "$(pidf standalone)"; then
-    : > $RUN/standalone.log
-    nohup "$OWLY" standalone --monitor awdlmon0 --tap awdl0 --channel $CHANNEL --mac $MAC \
-      --name "$NAME" --peers-file $RUN/peers.txt >> $RUN/standalone.log 2>&1 < /dev/null &
-    echo $! > $RUN/standalone.pid
-    i=0; while [ ! -d /sys/class/net/awdl0 ] && [ $i -lt 25 ]; do sleep 0.2; i=$((i+1)); done
-    [ -d /sys/class/net/awdl0 ] || { say "ERR owly did not create awdl0"; cmd_off quiet; exit 6; }
+  start_awdl $PREF; rc=$?
+  if [ $rc -ne 0 ] && [ "$PREF" != 6 ]; then
+    say "channel $PREF start failed (rc=$rc), falling back to channel 6"
+    teardown_awdl; reload "$KO" || { say "ERR insmod failed"; cmd_off quiet; exit 3; }; sleep 3
+    start_awdl 6; rc=$?
+    [ $rc -eq 0 ] && echo 1 > $RUN/channel_fallback
   fi
+  [ $rc -eq 0 ] || { say "ERR awdl start failed (rc=$rc)"; cmd_off quiet; exit $rc; }
   # watchdog: restores the stock driver and Wi-Fi if the app process disappears
   if ! alive "$(pidf watchdog)"; then
     nohup sh $B/mode.sh watchdog >> $LOG 2>&1 < /dev/null &
@@ -117,7 +148,7 @@ cmd_off() {
     insmod $STOCK 2>>$LOG; say "stock insmod rc=$?"   # driver was missing entirely (crashed halfway)
   fi
   was=1; [ -f $RUN/wifi_was_on ] && was=$(cat $RUN/wifi_was_on)
-  rm -f $RUN/wifi_was_on $RUN/peers.txt
+  rm -f $RUN/wifi_was_on $RUN/peers.txt $RUN/channel $RUN/channel_fallback
   if [ "$was" = 1 ]; then say "wifi enable"; svc wifi enable; fi
   # only the watchdog's own pid file is removed here; the loop exits by itself
   rm -f $RUN/watchdog.pid
@@ -160,6 +191,8 @@ cmd_poll() {
   echo "kernel=$rel"
   if awdl_loaded; then echo "driver=awdl"; elif mod_loaded; then echo "driver=stock"; else echo "driver=none"; fi
   echo "awdl_enable=$(cat $P/awdl_enable 2>/dev/null)"
+  echo "channel=$(cat $RUN/channel 2>/dev/null)"
+  [ -f $RUN/channel_fallback ] && echo channel_fallback=1 || echo channel_fallback=0
   if ip link show awdlmon0 2>/dev/null | grep -q 'UP'; then echo mon=up; elif [ -d /sys/class/net/awdlmon0 ]; then echo mon=down; else echo mon=absent; fi
   [ -d /sys/class/net/awdl0 ] && echo tap=up || echo tap=absent
   alive "$(pidf standalone)" && echo owly=1 || echo owly=0

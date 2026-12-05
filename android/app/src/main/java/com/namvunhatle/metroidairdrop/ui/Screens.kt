@@ -263,6 +263,7 @@ private fun DiagnosticsSection(s: UiState, a: HomeActions) {
                 StatusRow("Driver", when (s.driver) { "awdl" -> "AWDL module"; "stock" -> "Original"; "none" -> "None"; else -> "Unknown" }, s.driver == "awdl")
                 StatusRow("awdlmon0", s.mon, s.mon == "up")
                 StatusRow("owly / awdl0", if (s.owly) "Running" else "Stopped", s.owly)
+                StatusRow("Channel", if (s.modeOn && s.channelLabel.isNotBlank()) s.channelLabel else "–")
                 StatusRow("AWDL peers", if (s.modeOn) s.awdlPeerCount.toString() else "–")
                 StatusRow("Kernel", s.compat.kernel.ifBlank { "–" }, if (s.compat.checked) s.compat.ok else null)
                 StatusRow("Compatibility gate", if (!s.compat.checked) "Not checked" else if (s.compat.ok) "Passed" else "Failed", if (s.compat.checked) s.compat.ok else null)

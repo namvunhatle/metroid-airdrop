@@ -50,6 +50,7 @@ data class UiState(
     val tap: String = "absent",
     val owly: Boolean = false,
     val awdlPeerCount: Int = 0,
+    val channelLabel: String = "",
     val deviceName: String = "",
     val incoming: Incoming? = null,
     val rxProgress: Float? = null,
@@ -414,6 +415,7 @@ object Engine {
             it.copy(
                 driver = p.kv["driver"] ?: "unknown", mon = p.kv["mon"] ?: "absent", tap = p.kv["tap"] ?: "absent",
                 owly = p.kv["owly"] == "1", awdlPeerCount = lastAwdl.size,
+                channelLabel = when (p.kv["channel"]) { "149" -> "149 (5 GHz)"; "44" -> "44 (5 GHz)"; "6" -> if (p.kv["channel_fallback"] == "1") "6 (fallback)" else "6 (2.4 GHz)"; else -> "" },
                 incoming = pending, rxProgress = progress, bleStatus = BleWake.lastResult,
             )
         }

@@ -60,3 +60,25 @@ Channel 149, VHT80, VHT MCS 7, Mac idle, about 50 MB file, both directions compl
 | Phone to Mac | ~72 KB/s | ~265 KB/s, estimated from the interface byte counters |
 
 `ra_mcs` stayed at 7 and `tx_drop` at 0 in both runs.
+
+## AWDL schedule in owly (issues #8, #16)
+
+`userspace/patches/upstream/0010` and `0011`.
+
+- **Election**: the shared-channel mode ranked masters by counter first, a Mac ranks by metric first, so the two could disagree and swap masters. Both modes now rank by metric first, and the node already followed is kept when another ties it on rank.
+- **Sequence**: the phone is parked on channel 149, so it announces 149 in every slot except those where the master is on channel 6 (before: only the slots the master already spent on 149).
+- **Clock**: it follows the master's sync, stepping only when the announced boundary differs by a TU or more.
+- **Counters**: the `STATS` line shows `self_master`, election changes, sequence changes, clock steps and the number of 149 slots.
+- **Discovery**: the mDNS browser asks with the QU bit and repeats early queries (250 ms, doubling to 2 s, was 1 s doubling to 10 s). The responder already answered queries at once.
+
+Measured with Mac idle, channel 149, 400 s ping (Mac to phone) with the old and the new build:
+
+| | old owly | new owly |
+|---|---|---|
+| ping loss | 1.2% | 0% |
+| RTT min / avg / max | 4.7 / 141 / 409 ms | 5.1 / 143 / 415 ms |
+| Mac parse errors | 1 | 0 |
+| election / sequence changes | not counted | 1 / 1 (the start) |
+| UDP phone to Mac, 100 pps | 96% | 98% |
+
+The RTT did not move because the Mac itself is on 149 in only 5 of 16 slots when idle (slots 0, 1, 2, 9, 10; slot 8 on channel 6, the rest not available), and the longest gap is 5 slots. The phone cannot widen that; the Mac chooses its own sequence. Whether it widens during a transfer, and the AirDrop and scan numbers, still need a run through the app.

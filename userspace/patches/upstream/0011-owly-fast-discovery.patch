@@ -28,14 +28,14 @@ index 3282c11..07eaff5 100644
      }
  
      fn query(&self) -> Vec<u8> {
-+        // QU (RFC 6762 §5.4): the answer comes back as a unicast frame, which
-+        // the radio acknowledges and retries, instead of one multicast frame
-+        // a peer on another channel never hears.
++        // Not QU: a unicast answer to port 5353 goes to only one of the
++        // sockets sharing it on this link (the receiver's), so the browser
++        // asks for multicast answers.
          let mut questions = vec![Question {
              name: Name::service(),
              qtype: rtype::PTR,
 -            unicast: false,
-+            unicast: true,
++            unicast: false,
          }];
          for (label, i) in &self.instances {
              if i.srv.is_none() || i.txt.is_none() {

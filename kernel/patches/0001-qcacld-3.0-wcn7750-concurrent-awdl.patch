@@ -1294,6 +1294,10 @@ diff --git a/core/wma/src/wma_awdl_bridge.h b/core/wma/src/wma_awdl_bridge.h
 +static atomic_t awdl_ra_n = ATOMIC_INIT(0);	/* completions in the current window */
 +static atomic_t awdl_ra_ok = ATOMIC_INIT(0);	/* of which status==0 */
 +static atomic_t awdl_ra_up = ATOMIC_INIT(0);	/* consecutive clean windows */
++static atomic_t awdl_ra_win = ATOMIC_INIT(0);
++static atomic_t awdl_ra_dn = ATOMIC_INIT(0);
++static atomic_t awdl_ra_upn = ATOMIC_INIT(0);
++static atomic_t awdl_ra_lastpct = ATOMIC_INIT(-1);
 +
 +#define AWDL_RA_WINDOW	64
 +
@@ -1340,10 +1344,6 @@ diff --git a/core/wma/src/wma_awdl_bridge.h b/core/wma/src/wma_awdl_bridge.h
 +enum { AWDL_RC_UCAST, AWDL_RC_UCAST_NOACK, AWDL_RC_MCAST, AWDL_RC_OTHER,
 +       AWDL_RC_FOLLOW_OK, AWDL_RC_FOLLOW_BAD, AWDL_RC_N };
 +static atomic_t awdl_st_hist[AWDL_RC_N][8];
-+static atomic_t awdl_ra_win = ATOMIC_INIT(0);
-+static atomic_t awdl_ra_dn = ATOMIC_INIT(0);
-+static atomic_t awdl_ra_upn = ATOMIC_INIT(0);
-+static atomic_t awdl_ra_lastpct = ATOMIC_INIT(-1);
 +
 +static void awdl_st_note(unsigned int cls, uint32_t status)
 +{

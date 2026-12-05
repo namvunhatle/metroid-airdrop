@@ -1074,7 +1074,7 @@ diff --git a/core/hdd/src/wlan_hdd_nan_datapath.c b/core/hdd/src/wlan_hdd_nan_da
 diff --git a/core/wma/src/wma_awdl_bridge.h b/core/wma/src/wma_awdl_bridge.h
 --- a/core/wma/src/wma_awdl_bridge.h	1970-01-01 08:00:00
 +++ b/core/wma/src/wma_awdl_bridge.h	2026-12-04 21:17:56
-@@ -0,0 +1,1242 @@
+@@ -0,0 +1,1270 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/*
 + * Concurrent SM8750 peach_v2 AWDL raw 802.11 TX bridge & RX MAC filter.
@@ -1354,6 +1354,16 @@ diff --git a/core/wma/src/wma_awdl_bridge.h b/core/wma/src/wma_awdl_bridge.h
 + * The submit time rides in skb->tstamp of the TX buffer. Class 0 = went out (status 0/3),
 + * class 1 = anything else (firmware discard). Bucket b: 0 <128us, then <256us, <512us, ... , last >=32ms.
 + */
++/* TX window: with awdl_tx_window=N (N>0) at most N frames sit in the firmware's mgmt TX queue; further
++ * frames wait in the bridge queue, where A-MSDU aggregation can merge them. 0 = no limit (default).
++ * If no completion arrives for 200 ms the limit is ignored so a lost completion cannot stall TX.
++ */
++static unsigned int awdl_tx_window;
++static atomic_t awdl_fw_inflight = ATOMIC_INIT(0);
++static atomic64_t awdl_last_cmp_ns = ATOMIC64_INIT(0);
++module_param(awdl_tx_window, uint, 0644);
++MODULE_PARM_DESC(awdl_tx_window, "Max WMI mgmt-TX frames in flight, 0 = unlimited (default)");
++
 +#define AWDL_LAT_B 10
 +static bool awdl_lat_dbg;
 +static atomic_t awdl_lat_hist[2][AWDL_LAT_B];
@@ -1465,6 +1475,8 @@ diff --git a/core/wma/src/wma_awdl_bridge.h b/core/wma/src/wma_awdl_bridge.h
 +	(void)tx_compl_params;
 +	atomic64_set(&awdl_tx_last_status, (long long)status);
 +	atomic64_inc(&awdl_tx_completed);
++	atomic_dec_if_positive(&awdl_fw_inflight);
++	atomic64_set(&awdl_last_cmp_ns, (long long)ktime_get_ns());
 +	/* Only unicast QoS data needs an ACK; multicast, action and no-ACK frames
 +	 * complete with a non-zero status that is not a loss, so they are not counted.
 +	 */
@@ -1492,6 +1504,8 @@ diff --git a/core/wma/src/wma_awdl_bridge.h b/core/wma/src/wma_awdl_bridge.h
 +	if (buf)
 +		cds_packet_free(buf);
 +	awdl_bridge_done();
++	if (READ_ONCE(awdl_tx_window))
++		awdl_collect_expire(&awdl_collect_timer);	/* a slot opened: wake the worker */
 +	return QDF_STATUS_SUCCESS;
 +}
 +
@@ -1669,6 +1683,18 @@ diff --git a/core/wma/src/wma_awdl_bridge.h b/core/wma/src/wma_awdl_bridge.h
 +		}
 +		item = list_first_entry(&awdl_bridge_queue,
 +					struct awdl_bridge_item, list);
++		{
++			unsigned int win = READ_ONCE(awdl_tx_window);
++
++			if (win && atomic_read(&awdl_fw_inflight) >= (int)win &&
++			    ktime_get_ns() - (u64)atomic64_read(&awdl_last_cmp_ns) <
++			    200ULL * NSEC_PER_MSEC) {
++				hrtimer_start(&awdl_collect_timer, ms_to_ktime(20),
++					      HRTIMER_MODE_REL);
++				spin_unlock_irqrestore(&awdl_bridge_lock, flags);
++				return;
++			}
++		}
 +		delay_ns = awdl_collect_delay_locked(item);
 +		if (delay_ns) {
 +			hrtimer_start(&awdl_collect_timer,
@@ -1789,16 +1815,17 @@ diff --git a/core/wma/src/wma_awdl_bridge.h b/core/wma/src/wma_awdl_bridge.h
 +		mgmt.use_6mbps = item->freq > 3000;
 +		mgmt.tx_type = GENERIC_NODOWLOAD_ACK_COMP_INDEX;
 +
++		atomic_inc(&awdl_fw_inflight);
 +		if (data[0] == 0x88)
 +			awdl_lat_submit(buf, item->enqueued_ns,
-+					atomic64_read(&awdl_tx_submitted) -
-+					atomic64_read(&awdl_tx_completed) + 1);
++					atomic_read(&awdl_fw_inflight));
 +
 +		status = wlan_mgmt_txrx_mgmt_frame_tx(peer, wma->mac_context, buf,
 +						      NULL, awdl_bridge_complete,
 +						      WLAN_UMAC_COMP_MLME, &mgmt);
 +		wlan_objmgr_peer_release_ref(peer, WLAN_MGMT_NB_ID);
 +		if (QDF_IS_STATUS_ERROR(status)) {
++			atomic_dec_if_positive(&awdl_fw_inflight);
 +			pr_err_ratelimited("AWDLTX: submit fail vdev=%u fc=%02x%02x status=%d\n",
 +					   id, data[1], data[0], status);
 +			cds_packet_free(buf);
@@ -1996,6 +2023,7 @@ diff --git a/core/wma/src/wma_awdl_bridge.h b/core/wma/src/wma_awdl_bridge.h
 +	spin_lock_irqsave(&awdl_bridge_lock, flags);
 +	init_completion(&awdl_bridge_drain_comp);
 +	hrtimer_init(&awdl_collect_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
++	atomic_set(&awdl_fw_inflight, 0);
 +	awdl_collect_timer.function = awdl_collect_expire;
 +	awdl_bridge_wq = wq;
 +	awdl_bridge_vdev = ndi_vdev;

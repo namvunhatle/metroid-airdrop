@@ -1074,7 +1074,7 @@ diff --git a/core/hdd/src/wlan_hdd_nan_datapath.c b/core/hdd/src/wlan_hdd_nan_da
 diff --git a/core/wma/src/wma_awdl_bridge.h b/core/wma/src/wma_awdl_bridge.h
 --- a/core/wma/src/wma_awdl_bridge.h	1970-01-01 08:00:00
 +++ b/core/wma/src/wma_awdl_bridge.h	2026-12-04 21:17:56
-@@ -0,0 +1,1107 @@
+@@ -0,0 +1,1242 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/*
 + * Concurrent SM8750 peach_v2 AWDL raw 802.11 TX bridge & RX MAC filter.
@@ -1350,6 +1350,76 @@ diff --git a/core/wma/src/wma_awdl_bridge.h b/core/wma/src/wma_awdl_bridge.h
 +	atomic_inc(&awdl_st_hist[cls][min_t(uint32_t, status, 7u)]);
 +}
 +
++/* Per-frame submit-to-completion latency (awdl_lat_dbg=1; setting it resets the counters).
++ * The submit time rides in skb->tstamp of the TX buffer. Class 0 = went out (status 0/3),
++ * class 1 = anything else (firmware discard). Bucket b: 0 <128us, then <256us, <512us, ... , last >=32ms.
++ */
++#define AWDL_LAT_B 10
++static bool awdl_lat_dbg;
++static atomic_t awdl_lat_hist[2][AWDL_LAT_B];
++static atomic64_t awdl_lat_sum_us[2];
++static atomic64_t awdl_lat_max_us[2];
++static atomic64_t awdl_lat_wait_sum_us = ATOMIC64_INIT(0);
++static atomic64_t awdl_lat_wait_max_us = ATOMIC64_INIT(0);
++static atomic64_t awdl_lat_wait_n = ATOMIC64_INIT(0);
++static atomic64_t awdl_inflight_max = ATOMIC64_INIT(0);
++static atomic64_t awdl_inflight_sum = ATOMIC64_INIT(0);
++static atomic64_t awdl_inflight_n = ATOMIC64_INIT(0);
++
++static void awdl_lat_reset(void)
++{
++	int c, b;
++
++	for (c = 0; c < 2; c++) {
++		for (b = 0; b < AWDL_LAT_B; b++)
++			atomic_set(&awdl_lat_hist[c][b], 0);
++		atomic64_set(&awdl_lat_sum_us[c], 0);
++		atomic64_set(&awdl_lat_max_us[c], 0);
++	}
++	atomic64_set(&awdl_lat_wait_sum_us, 0);
++	atomic64_set(&awdl_lat_wait_max_us, 0);
++	atomic64_set(&awdl_lat_wait_n, 0);
++	atomic64_set(&awdl_inflight_max, 0);
++	atomic64_set(&awdl_inflight_sum, 0);
++	atomic64_set(&awdl_inflight_n, 0);
++}
++
++/* inflight: frames submitted to the firmware and not yet completed (this one included) */
++static void awdl_lat_submit(qdf_nbuf_t buf, uint64_t enq_ns, long long inflight)
++{
++	uint64_t now, w;
++
++	if (!READ_ONCE(awdl_lat_dbg))
++		return;
++	now = ktime_get_ns();
++	((struct sk_buff *)buf)->tstamp = now;
++	w = (now - enq_ns) / 1000;
++	atomic64_add(w, &awdl_lat_wait_sum_us);
++	atomic64_inc(&awdl_lat_wait_n);
++	if (w > (uint64_t)atomic64_read(&awdl_lat_wait_max_us))
++		atomic64_set(&awdl_lat_wait_max_us, w);
++	atomic64_add(inflight, &awdl_inflight_sum);
++	atomic64_inc(&awdl_inflight_n);
++	if (inflight > atomic64_read(&awdl_inflight_max))
++		atomic64_set(&awdl_inflight_max, inflight);
++}
++
++static void awdl_lat_complete(qdf_nbuf_t buf, uint32_t status)
++{
++	uint64_t ts = ((struct sk_buff *)buf)->tstamp, dt;
++	unsigned int c = (status == 0 || status == 3) ? 0 : 1;
++	int b;
++
++	if (!READ_ONCE(awdl_lat_dbg) || !ts)
++		return;
++	dt = (ktime_get_ns() - ts) / 1000;
++	b = min_t(int, fls((unsigned int)min_t(uint64_t, dt >> 7, 1u << 20)), AWDL_LAT_B - 1);
++	atomic_inc(&awdl_lat_hist[c][b]);
++	atomic64_add(dt, &awdl_lat_sum_us[c]);
++	if (dt > (uint64_t)atomic64_read(&awdl_lat_max_us[c]))
++		atomic64_set(&awdl_lat_max_us[c], dt);
++}
++
 +static void awdl_bridge_worker(struct work_struct *work);
 +static DECLARE_WORK(awdl_bridge_work, awdl_bridge_worker);
 +static struct hrtimer awdl_collect_timer;
@@ -1401,6 +1471,8 @@ diff --git a/core/wma/src/wma_awdl_bridge.h b/core/wma/src/wma_awdl_bridge.h
 +	if (buf && qdf_nbuf_len(buf) >= 10) {
 +		const uint8_t *d = qdf_nbuf_data(buf);
 +
++		if (d[0] == 0x88)
++			awdl_lat_complete(buf, status);
 +		if (d[0] == 0x88 && d[1] == 0x00 && !(d[4] & 1u)) {
 +			bool noack = qdf_nbuf_len(buf) >= 26 && (d[24] & 0x60) == 0x20;
 +
@@ -1716,6 +1788,11 @@ diff --git a/core/wma/src/wma_awdl_bridge.h b/core/wma/src/wma_awdl_bridge.h
 +		mgmt.qdf_ctx = cds_get_context(QDF_MODULE_ID_QDF_DEVICE);
 +		mgmt.use_6mbps = item->freq > 3000;
 +		mgmt.tx_type = GENERIC_NODOWLOAD_ACK_COMP_INDEX;
++
++		if (data[0] == 0x88)
++			awdl_lat_submit(buf, item->enqueued_ns,
++					atomic64_read(&awdl_tx_submitted) -
++					atomic64_read(&awdl_tx_completed) + 1);
 +
 +		status = wlan_mgmt_txrx_mgmt_frame_tx(peer, wma->mac_context, buf,
 +						      NULL, awdl_bridge_complete,
@@ -2180,6 +2257,64 @@ diff --git a/core/wma/src/wma_awdl_bridge.h b/core/wma/src/wma_awdl_bridge.h
 +};
 +module_param_cb(awdl_ra_dbg, &awdl_ra_dbg_ops, NULL, 0444);
 +MODULE_PARM_DESC(awdl_ra_dbg, "AWDL TX completion status histogram per frame class (st 0..7) and RA window stats");
++
++static int awdl_lat_dbg_set(const char *val, const struct kernel_param *kp)
++{
++	bool on;
++	int rc = kstrtobool(val, &on);
++
++	if (rc)
++		return rc;
++	if (on)
++		awdl_lat_reset();
++	WRITE_ONCE(awdl_lat_dbg, on);
++	return 0;
++}
++static int awdl_lat_dbg_get(char *buf, const struct kernel_param *kp)
++{
++	(void)kp;
++	return scnprintf(buf, 8, "%d\n", READ_ONCE(awdl_lat_dbg) ? 1 : 0);
++}
++static const struct kernel_param_ops awdl_lat_dbg_ops = {
++	.set = awdl_lat_dbg_set, .get = awdl_lat_dbg_get,
++};
++module_param_cb(awdl_lat_dbg, &awdl_lat_dbg_ops, NULL, 0644);
++MODULE_PARM_DESC(awdl_lat_dbg, "Measure TX submit-to-completion latency and frames in flight (1 resets counters; default 0)");
++
++static int awdl_lat_stats_get(char *buf, const struct kernel_param *kp)
++{
++	static const char * const nm[2] = { "sent", "other" };
++	int n = 0, c, b;
++	long long wn = atomic64_read(&awdl_lat_wait_n);
++	long long in = atomic64_read(&awdl_inflight_n);
++
++	(void)kp;
++	for (c = 0; c < 2; c++) {
++		long long cnt = 0;
++
++		for (b = 0; b < AWDL_LAT_B; b++)
++			cnt += atomic_read(&awdl_lat_hist[c][b]);
++		n += scnprintf(buf + n, PAGE_SIZE - n, "%s n=%lld avg_us=%lld max_us=%lld hist(<128us,<256,<512,<1ms,<2,<4,<8,<16,<32,>=32ms):",
++			       nm[c], cnt, cnt ? (long long)atomic64_read(&awdl_lat_sum_us[c]) / cnt : 0LL,
++			       (long long)atomic64_read(&awdl_lat_max_us[c]));
++		for (b = 0; b < AWDL_LAT_B; b++)
++			n += scnprintf(buf + n, PAGE_SIZE - n, " %d",
++				       atomic_read(&awdl_lat_hist[c][b]));
++		n += scnprintf(buf + n, PAGE_SIZE - n, "\n");
++	}
++	n += scnprintf(buf + n, PAGE_SIZE - n,
++		       "queue_wait n=%lld avg_us=%lld max_us=%lld inflight avg=%lld max=%lld\n",
++		       wn, wn ? (long long)atomic64_read(&awdl_lat_wait_sum_us) / wn : 0LL,
++		       (long long)atomic64_read(&awdl_lat_wait_max_us),
++		       in ? (long long)atomic64_read(&awdl_inflight_sum) / in : 0LL,
++		       (long long)atomic64_read(&awdl_inflight_max));
++	return n;
++}
++static const struct kernel_param_ops awdl_lat_stats_ops = {
++	.get = awdl_lat_stats_get,
++};
++module_param_cb(awdl_lat_stats, &awdl_lat_stats_ops, NULL, 0444);
++MODULE_PARM_DESC(awdl_lat_stats, "TX latency histogram (needs awdl_lat_dbg=1), queue wait and frames in flight");
 +
 +#endif /* _WMA_AWDL_BRIDGE_H_ */
 diff --git a/core/wma/src/wma_data.c b/core/wma/src/wma_data.c

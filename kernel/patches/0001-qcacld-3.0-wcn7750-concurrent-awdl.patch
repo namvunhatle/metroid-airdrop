@@ -1074,7 +1074,7 @@ diff --git a/core/hdd/src/wlan_hdd_nan_datapath.c b/core/hdd/src/wlan_hdd_nan_da
 diff --git a/core/wma/src/wma_awdl_bridge.h b/core/wma/src/wma_awdl_bridge.h
 --- a/core/wma/src/wma_awdl_bridge.h	1970-01-01 08:00:00
 +++ b/core/wma/src/wma_awdl_bridge.h	2026-12-04 21:17:56
-@@ -0,0 +1,1102 @@
+@@ -0,0 +1,1107 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/*
 + * Concurrent SM8750 peach_v2 AWDL raw 802.11 TX bridge & RX MAC filter.
@@ -1405,7 +1405,12 @@ diff --git a/core/wma/src/wma_awdl_bridge.h b/core/wma/src/wma_awdl_bridge.h
 +			bool noack = qdf_nbuf_len(buf) >= 26 && (d[24] & 0x60) == 0x20;
 +
 +			awdl_st_note(noack ? AWDL_RC_UCAST_NOACK : AWDL_RC_UCAST, status);
-+			awdl_ra_note(status == 0);
++			/* WMI_MGMT_TX_COMP_TYPE: 0 OK, 1 DISCARD (firmware dropped it), 2 INSPECT,
++			 * 3 COMPLETE_NO_ACK. Delivered data frames complete with 3 here (the
++			 * firmware reports no per-frame ACK for them), so 0 and 3 mean "went
++			 * out"; only 1 and 2 count as lost.
++			 */
++			awdl_ra_note(status == 0 || status == 3);
 +		} else if (d[0] == 0x88 && d[1] == 0x00) {
 +			awdl_st_note(AWDL_RC_MCAST, status);
 +		} else {

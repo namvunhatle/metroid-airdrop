@@ -82,3 +82,9 @@ Measured with Mac idle, channel 149, 400 s ping (Mac to phone) with the old and 
 | UDP phone to Mac, 100 pps | 96% | 98% |
 
 The RTT did not move because the Mac itself is on 149 in only 5 of 16 slots when idle (slots 0, 1, 2, 9, 10; slot 8 on channel 6, the rest not available), and the longest gap is 5 slots. The phone cannot widen that; the Mac chooses its own sequence. Whether it widens during a transfer, and the AirDrop and scan numbers, still need a run through the app.
+
+### Discovery (issue #16): why the phone did not list the Mac
+
+A Mac answers an mDNS query from a peer on AWDL with a unicast packet to port 5353. The receiver that runs all the time holds that port with `SO_REUSEPORT`, and the kernel hands a unicast packet to only one of the sockets sharing it, so the `browse` process never saw the answer and listed nothing, while the Mac still saw the phone (it learns the phone from the phone's own announcements). Patch `0014` makes the browser ask from an ephemeral port (RFC 6762 §6.7), so the answer comes back to it. `0011` no longer sets QU, `0012` and `0013` print what the browser sees.
+
+On the bench with the Mac in Finder > AirDrop (Everyone), `owly browse` found the Mac in 3 of 3 runs of 12 s and listed it after one `/Discover` of about 100 ms. Runs limited to 5 to 6 s found it 8 of 20 and 1 of 20 times, in long stretches either way, so the Mac is sometimes not answering at all (its AWDL schedule state flips between Idle, Data and Infra Priority). Gate 19 of 20 is not met yet.

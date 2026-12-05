@@ -960,7 +960,7 @@ diff --git a/core/hdd/src/wlan_hdd_nan_datapath.c b/core/hdd/src/wlan_hdd_nan_da
 diff --git a/core/wma/src/wma_awdl_bridge.h b/core/wma/src/wma_awdl_bridge.h
 --- a/core/wma/src/wma_awdl_bridge.h	1970-01-01 08:00:00
 +++ b/core/wma/src/wma_awdl_bridge.h	2026-12-04 21:17:56
-@@ -0,0 +1,958 @@
+@@ -0,0 +1,981 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/*
 + * Concurrent SM8750 peach_v2 AWDL raw 802.11 TX bridge & RX MAC filter.
@@ -988,8 +988,8 @@ diff --git a/core/wma/src/wma_awdl_bridge.h b/core/wma/src/wma_awdl_bridge.h
 +
 +/* Runtime-tunable TX parameters */
 +static unsigned int awdl_rate_mbps = 6;
-+static unsigned int awdl_phy;		/* 0=OFDM, 2=HT, 3=VHT */
-+static unsigned int awdl_mcs = 8;
++static unsigned int awdl_phy = 3;	/* 0=OFDM, 2=HT, 3=VHT; 3 only applies on 5 GHz */
++static unsigned int awdl_mcs = 7;	/* 0..7; MCS 8/9 are refused (see awdl_mcs_set) */
 +static unsigned int awdl_nss = 1;
 +static unsigned int awdl_attempts = 3;
 +static unsigned int awdl_amsdu;		/* 0=off, 1=single-wrap, 2=multi-MSDU */
@@ -1044,9 +1044,27 @@ diff --git a/core/wma/src/wma_awdl_bridge.h b/core/wma/src/wma_awdl_bridge.h
 +MODULE_PARM_DESC(awdl_attempts, "AWDL unicast WMI TX attempts (1..7, default 3)");
 +
 +module_param(awdl_phy, uint, 0644);
-+MODULE_PARM_DESC(awdl_phy, "AWDL QoS Data PHY override: 0=OFDM, 2=HT, 3=VHT");
-+module_param(awdl_mcs, uint, 0644);
-+MODULE_PARM_DESC(awdl_mcs, "AWDL QoS Data MCS index when awdl_phy!=0 (0..9)");
++MODULE_PARM_DESC(awdl_phy, "AWDL QoS Data PHY: 0=OFDM, 2=HT, 3=VHT (default 3; on 2.4 GHz VHT falls back to OFDM)");
++
++/* The ceiling is MCS 7: MCS 8/9 are not accepted. A previous run with
++ * awdl_mcs=9 was followed by loss of the device (cause not understood).
++ */
++#define AWDL_MCS_MAX	7u
++static int awdl_mcs_set(const char *val, const struct kernel_param *kp)
++{
++	unsigned int n;
++	int rc = kstrtouint(val, 0, &n);
++
++	if (rc || n > AWDL_MCS_MAX)
++		return rc ? rc : -EINVAL;
++	WRITE_ONCE(*(unsigned int *)kp->arg, n);
++	return 0;
++}
++static const struct kernel_param_ops awdl_mcs_ops = {
++	.set = awdl_mcs_set, .get = awdl_uint_get,
++};
++module_param_cb(awdl_mcs, &awdl_mcs_ops, &awdl_mcs, 0644);
++MODULE_PARM_DESC(awdl_mcs, "AWDL QoS Data MCS index when awdl_phy!=0 (0..7, default 7)");
 +module_param(awdl_nss, uint, 0644);
 +MODULE_PARM_DESC(awdl_nss, "AWDL QoS Data spatial streams when awdl_phy!=0 (1..2)");
 +module_param(awdl_amsdu, uint, 0644);
@@ -1460,6 +1478,11 @@ diff --git a/core/wma/src/wma_awdl_bridge.h b/core/wma/src/wma_awdl_bridge.h
 +
 +		if (data[0] == 0x88 && data[1] == 0x00) {
 +			unsigned int phy = READ_ONCE(awdl_phy);
++			unsigned int mcs = min(READ_ONCE(awdl_mcs), AWDL_MCS_MAX);
++
++			/* VHT is 5 GHz only; keep OFDM on 2.4 GHz */
++			if (phy == 3 && item->freq < 3000)
++				phy = 0;
 +
 +			mgmt.tx_params_valid = true;
 +			wma_update_tx_send_params(&mgmt.tx_param, awdl_rate_id());
@@ -1468,7 +1491,7 @@ diff --git a/core/wma/src/wma_awdl_bridge.h b/core/wma/src/wma_awdl_bridge.h
 +			mgmt.tx_param.bw_mask = BIT(2); /* 20 MHz */
 +			if (phy) {
 +				mgmt.tx_param.preamble_type = BIT(phy);
-+				mgmt.tx_param.mcs_mask = BIT(READ_ONCE(awdl_mcs));
++				mgmt.tx_param.mcs_mask = BIT(mcs);
 +				mgmt.tx_param.nss_mask =
 +					BIT(READ_ONCE(awdl_nss) == 2 ? 1 : 0);
 +			}

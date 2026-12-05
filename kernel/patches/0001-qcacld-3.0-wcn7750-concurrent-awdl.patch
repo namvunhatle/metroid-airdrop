@@ -21,7 +21,7 @@ diff --git a/components/target_if/p2p/src/target_if_p2p.c b/components/target_if
 diff --git a/core/hdd/inc/wlan_awdl_api.h b/core/hdd/inc/wlan_awdl_api.h
 --- a/core/hdd/inc/wlan_awdl_api.h	1970-01-01 08:00:00
 +++ b/core/hdd/inc/wlan_awdl_api.h	2026-12-04 21:17:56
-@@ -0,0 +1,40 @@
+@@ -0,0 +1,42 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/* Cross-TU prototypes for SM8750 peach_v2 concurrent AWDL support. */
 +#ifndef _WLAN_AWDL_API_H_
@@ -53,6 +53,8 @@ diff --git a/core/hdd/inc/wlan_awdl_api.h b/core/hdd/inc/wlan_awdl_api.h
 +bool hdd_awdl_mon_regular_rx(void);
 +bool hdd_awdl_mon_mo_data_rx(void);
 +uint32_t hdd_awdl_get_ndi_freq(void);
++bool hdd_awdl_ndi_bw80(uint32_t freq, uint8_t *seg0, uint8_t *sec_offset);
++bool hdd_awdl_bw80_active(void);
 +
 +/* NDI lifecycle helpers (core/hdd/src/wlan_hdd_nan_datapath.c) */
 +int hdd_awdl_ndi_create(struct hdd_context *hdd_ctx, const char *iface_name,
@@ -65,7 +67,7 @@ diff --git a/core/hdd/inc/wlan_awdl_api.h b/core/hdd/inc/wlan_awdl_api.h
 diff --git a/core/hdd/src/wlan_hdd_awdl.h b/core/hdd/src/wlan_hdd_awdl.h
 --- a/core/hdd/src/wlan_hdd_awdl.h	1970-01-01 08:00:00
 +++ b/core/hdd/src/wlan_hdd_awdl.h	2026-12-04 22:06:00
-@@ -0,0 +1,583 @@
+@@ -0,0 +1,660 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/*
 + * Concurrent SM8750 peach_v2 AWDL controller for awdlmon0 + NDI vdev.
@@ -133,6 +135,46 @@ diff --git a/core/hdd/src/wlan_hdd_awdl.h b/core/hdd/src/wlan_hdd_awdl.h
 +uint32_t hdd_awdl_get_ndi_freq(void)
 +{
 +	return READ_ONCE(hdd_awdl_freq_mhz);
++}
++
++/* Channel width. awdl_bw=80 puts the monitor and NDI vdevs on a VHT80 block
++ * when the AWDL channel is in 36..48 or 149..161. If the firmware refuses 80 MHz
++ * the setup falls back to 20 MHz (hdd_awdl_bw_rejected) instead of failing.
++ * awdl_bw is read when the vdevs are created, so set it before awdl_enable=1.
++ */
++static unsigned int hdd_awdl_bw_mhz = 80;
++module_param_named(awdl_bw, hdd_awdl_bw_mhz, uint, 0644);
++MODULE_PARM_DESC(awdl_bw, "AWDL vdev width in MHz: 20 or 80 (default 80, 5 GHz VHT80 blocks only; read at awdl_enable=1)");
++static unsigned int hdd_awdl_bw_active = 20;	/* width the monitor vdev actually came up with */
++static bool hdd_awdl_bw_rejected;		/* firmware refused 80 MHz, stay at 20 */
++
++static bool hdd_awdl_bw80_layout(uint32_t freq, uint8_t *seg0, uint8_t *sec)
++{
++	uint32_t ch;
++
++	if (READ_ONCE(hdd_awdl_bw_mhz) != 80 || READ_ONCE(hdd_awdl_bw_rejected) ||
++	    freq < 5170 || freq > 5835)
++		return false;
++	ch = (freq - 5000) / 5;
++	if (ch >= 36 && ch <= 48)
++		*seg0 = 42;
++	else if (ch >= 149 && ch <= 161)
++		*seg0 = 155;
++	else
++		return false;
++	/* PHY_DOUBLE_CHANNEL_LOW_PRIMARY = 1, HIGH_PRIMARY = 3 */
++	*sec = ((ch % 8) == 4 || (ch % 8) == 5) ? 1 : 3;
++	return true;
++}
++
++bool hdd_awdl_ndi_bw80(uint32_t freq, uint8_t *seg0, uint8_t *sec_offset)
++{
++	return hdd_awdl_bw80_layout(freq, seg0, sec_offset);
++}
++
++bool hdd_awdl_bw80_active(void)
++{
++	return READ_ONCE(hdd_awdl_bw_active) == 80;
 +}
 +
 +static uint32_t hdd_awdl_normalize_freq(uint32_t val)
@@ -282,6 +324,32 @@ diff --git a/core/hdd/src/wlan_hdd_awdl.h b/core/hdd/src/wlan_hdd_awdl.h
 +	return 0;
 +}
 +
++/* Put the monitor vdev on freq: VHT80 when allowed, 20 MHz otherwise or if 80 MHz is refused. */
++static int hdd_awdl_apply_mon_chan(struct hdd_adapter *adapter,
++				   struct hdd_monitor_ctx *ctx, uint32_t freq)
++{
++	uint8_t seg0, sec;
++	bool bw80 = hdd_awdl_bw80_layout(freq, &seg0, &sec);
++	int ret;
++
++	ctx->freq = freq;
++	ctx->bandwidth = bw80 ? CH_WIDTH_80MHZ : CH_WIDTH_20MHZ;
++	ctx->phy_mode = hdd_cfg_xlate_to_csr_phy_mode(bw80 ?
++		eHDD_DOT11_MODE_11ac : eHDD_DOT11_MODE_11n);
++	ret = wlan_hdd_set_mon_chan(adapter);
++	if (ret && bw80) {
++		pr_err("AWDL: monitor 80 MHz on freq=%u failed (%d), falling back to 20 MHz\n",
++		       freq, ret);
++		WRITE_ONCE(hdd_awdl_bw_rejected, true);
++		ctx->bandwidth = CH_WIDTH_20MHZ;
++		ctx->phy_mode = hdd_cfg_xlate_to_csr_phy_mode(eHDD_DOT11_MODE_11n);
++		ret = wlan_hdd_set_mon_chan(adapter);
++		bw80 = false;
++	}
++	WRITE_ONCE(hdd_awdl_bw_active, (!ret && bw80) ? 80 : 20);
++	return ret;
++}
++
 +/* Called from __hdd_mon_open() after hdd_enable_monitor_mode() succeeds. */
 +static void hdd_awdl_on_mon_open(struct hdd_adapter *adapter)
 +{
@@ -299,10 +367,7 @@ diff --git a/core/hdd/src/wlan_hdd_awdl.h b/core/hdd/src/wlan_hdd_awdl.h
 +	freq = READ_ONCE(hdd_awdl_freq_mhz);
 +	ctx = WLAN_HDD_GET_MONITOR_CTX_PTR(adapter->deflink);
 +	if (ctx) {
-+		ctx->freq = freq;
-+		ctx->bandwidth = CH_WIDTH_20MHZ;
-+		ctx->phy_mode = hdd_cfg_xlate_to_csr_phy_mode(eHDD_DOT11_MODE_11n);
-+		ret = wlan_hdd_set_mon_chan(adapter);
++		ret = hdd_awdl_apply_mon_chan(adapter, ctx, freq);
 +		if (ret)
 +			pr_err("AWDL: initial set_mon_chan freq=%u failed (%d)\n",
 +			       freq, ret);
@@ -314,8 +379,9 @@ diff --git a/core/hdd/src/wlan_hdd_awdl.h b/core/hdd/src/wlan_hdd_awdl.h
 +
 +	netif_carrier_on(adapter->dev);
 +	netif_tx_wake_all_queues(adapter->dev);
-+	pr_info("AWDL: %s UP on freq=%u MHz mac=%pM\n",
-+		adapter->dev->name, freq, adapter->mac_addr.bytes);
++	pr_info("AWDL: %s UP on freq=%u MHz bw=%u mac=%pM\n",
++		adapter->dev->name, freq, READ_ONCE(hdd_awdl_bw_active),
++		adapter->mac_addr.bytes);
 +}
 +
 +/* Called from hdd_stop_no_trans() before hdd_stop_adapter() for monitor dev.
@@ -404,6 +470,9 @@ diff --git a/core/hdd/src/wlan_hdd_awdl.h b/core/hdd/src/wlan_hdd_awdl.h
 +	if (hdd_awdl_enabled)
 +		return 0;
 +
++	WRITE_ONCE(hdd_awdl_bw_rejected, false);
++	WRITE_ONCE(hdd_awdl_bw_active, 20);
++
 +	ret = wlan_hdd_validate_context(hdd_ctx);
 +	if (ret)
 +		return ret;
@@ -417,6 +486,17 @@ diff --git a/core/hdd/src/wlan_hdd_awdl.h b/core/hdd/src/wlan_hdd_awdl.h
 +	ndi_mac[4] ^= 0x80;
 +	ret = hdd_awdl_ndi_create(hdd_ctx, "awdlndi0", ndi_mac,
 +				  freq, &ndi);
++	if (ret) {
++		uint8_t seg0, sec;
++
++		if (hdd_awdl_bw80_layout(freq, &seg0, &sec)) {
++			pr_err("AWDL: NDI start at 80 MHz failed (%d), retrying at 20 MHz\n",
++			       ret);
++			WRITE_ONCE(hdd_awdl_bw_rejected, true);
++			ret = hdd_awdl_ndi_create(hdd_ctx, "awdlndi0", ndi_mac,
++						  freq, &ndi);
++		}
++	}
 +	if (ret) {
 +		pr_err("AWDL: NDI create/start failed (%d)\n", ret);
 +		return ret;
@@ -544,9 +624,7 @@ diff --git a/core/hdd/src/wlan_hdd_awdl.h b/core/hdd/src/wlan_hdd_awdl.h
 +		if (!ret) {
 +			ctx = WLAN_HDD_GET_MONITOR_CTX_PTR(mon->deflink);
 +			if (ctx) {
-+				ctx->freq = freq;
-+				ctx->bandwidth = CH_WIDTH_20MHZ;
-+				ret = wlan_hdd_set_mon_chan(mon);
++				ret = hdd_awdl_apply_mon_chan(mon, ctx, freq);
 +			}
 +			osif_vdev_sync_trans_stop(sync);
 +		}
@@ -637,10 +715,11 @@ diff --git a/core/hdd/src/wlan_hdd_awdl.h b/core/hdd/src/wlan_hdd_awdl.h
 +		ndi_vdev = hdd_awdl_ndi_adapter->deflink->vdev_id;
 +
 +	return scnprintf(buf, 512,
-+			 "enabled=%u mon=%s up=%u mon_vdev=%d ndi_vdev=%d freq=%u mac=%pM %s\n",
++			 "enabled=%u mon=%s up=%u mon_vdev=%d ndi_vdev=%d freq=%u bw=%u mac=%pM %s\n",
 +			 READ_ONCE(hdd_awdl_enabled) ? 1 : 0,
 +			 mon_name, mon_up ? 1 : 0, mon_vdev, ndi_vdev,
-+			 READ_ONCE(hdd_awdl_freq_mhz), hdd_awdl_mac_addr, stats);
++			 READ_ONCE(hdd_awdl_freq_mhz), READ_ONCE(hdd_awdl_bw_active),
++			 hdd_awdl_mac_addr, stats);
 +}
 +static const struct kernel_param_ops hdd_awdl_status_ops = {
 +	.get = hdd_awdl_status_get,
@@ -833,15 +912,30 @@ diff --git a/core/hdd/src/wlan_hdd_main.c b/core/hdd/src/wlan_hdd_main.c
 diff --git a/core/hdd/src/wlan_hdd_nan_datapath.c b/core/hdd/src/wlan_hdd_nan_datapath.c
 --- a/core/hdd/src/wlan_hdd_nan_datapath.c	2026-12-04 21:17:03
 +++ b/core/hdd/src/wlan_hdd_nan_datapath.c	2026-12-04 21:17:56
-@@ -47,6 +47,7 @@
+@@ -47,6 +47,22 @@
  #include "wlan_dp_ucfg_api.h"
  #include "wlan_hdd_sysfs.h"
  #include "wlan_hdd_stats.h"
 +#include "wlan_awdl_api.h"
++
++/* Set while hdd_awdl_ndi_create() starts the AWDL NDI vdev (not for regular NAN). */
++static bool hdd_awdl_ndi_creating;
++
++static void hdd_awdl_ndi_set_bw(struct start_bss_config *cfg)
++{
++	uint8_t seg0, sec;
++
++	if (!hdd_awdl_ndi_creating ||
++	    !hdd_awdl_ndi_bw80(cfg->oper_ch_freq, &seg0, &sec))
++		return;
++	cfg->vht_channel_width = CH_WIDTH_80MHZ;
++	cfg->center_freq_seg0 = seg0;
++	cfg->sec_ch_offset = sec;
++}
  
  /**
   * hdd_nan_datapath_target_config() - Configure NAN datapath features
-@@ -274,10 +275,17 @@
+@@ -274,10 +290,17 @@
  	static const qdf_freq_t valid_freq[] = {NAN_SOCIAL_FREQ_5GHZ_UPPER_BAND,
  						NAN_SOCIAL_FREQ_5GHZ_LOWER_BAND,
  						NAN_SOCIAL_FREQ_2_4GHZ};
@@ -859,7 +953,15 @@ diff --git a/core/hdd/src/wlan_hdd_nan_datapath.c b/core/hdd/src/wlan_hdd_nan_da
  	for (i = 0; i < ARRAY_SIZE(valid_freq); i++) {
  		if (wlan_reg_is_freq_enabled(hdd_ctx->pdev, valid_freq[i],
  					     REG_CURRENT_PWR_MODE)) {
-@@ -1334,4 +1342,97 @@
+@@ -372,6 +395,7 @@
+ 	ndi_bss_cfg.oper_ch_freq = dot11_cfg.bss_op_ch_freq;
+ 	ndi_bss_cfg.nwType = dot11_cfg.nw_type;
+ 	ndi_bss_cfg.dot11mode = dot11_cfg.dot11_mode;
++	hdd_awdl_ndi_set_bw(&ndi_bss_cfg);
+ 
+ 	if (dot11_cfg.opr_rates.numRates) {
+ 		qdf_mem_copy(ndi_bss_cfg.operationalRateSet.rate,
+@@ -1334,4 +1358,103 @@
  			hdd_indicate_active_ndp_cnt(hdd_ctx->psoc, vdev_id, 0);
  		hdd_send_obss_scan_req(hdd_ctx, false);
  	}
@@ -908,12 +1010,18 @@ diff --git a/core/hdd/src/wlan_hdd_nan_datapath.c b/core/hdd/src/wlan_hdd_nan_da
 +		goto err_close;
 +	}
 +
++	hdd_awdl_ndi_creating = true;
 +	ret = hdd_ndi_start_bss(adapter);
++	hdd_awdl_ndi_creating = false;
 +	if (ret) {
 +		hdd_err("AWDL: hdd_ndi_start_bss failed (%d)", ret);
 +		goto err_deinit;
 +	}
 +
++	pr_info("AWDL: NDI vdev %u des_chan freq=%u width=%d\n",
++		adapter->deflink->vdev_id,
++		wlan_vdev_mlme_get_des_chan(adapter->deflink->vdev)->ch_freq,
++		wlan_vdev_mlme_get_des_chan(adapter->deflink->vdev)->ch_width);
 +	msleep(150);
 +	*out_adapter = adapter;
 +	return 0;
@@ -960,7 +1068,7 @@ diff --git a/core/hdd/src/wlan_hdd_nan_datapath.c b/core/hdd/src/wlan_hdd_nan_da
 diff --git a/core/wma/src/wma_awdl_bridge.h b/core/wma/src/wma_awdl_bridge.h
 --- a/core/wma/src/wma_awdl_bridge.h	1970-01-01 08:00:00
 +++ b/core/wma/src/wma_awdl_bridge.h	2026-12-04 21:17:56
-@@ -0,0 +1,981 @@
+@@ -0,0 +1,989 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/*
 + * Concurrent SM8750 peach_v2 AWDL raw 802.11 TX bridge & RX MAC filter.
@@ -978,6 +1086,7 @@ diff --git a/core/wma/src/wma_awdl_bridge.h b/core/wma/src/wma_awdl_bridge.h
 +#include <linux/ieee80211.h>
 +#include <linux/etherdevice.h>
 +#include <linux/netdevice.h>
++#include "wlan_awdl_api.h"
 +
 +#define AWDL_AGG_QOS_HDR	26u
 +#define AWDL_AGG_SUB_HDR	14u
@@ -991,6 +1100,7 @@ diff --git a/core/wma/src/wma_awdl_bridge.h b/core/wma/src/wma_awdl_bridge.h
 +static unsigned int awdl_phy = 3;	/* 0=OFDM, 2=HT, 3=VHT; 3 only applies on 5 GHz */
 +static unsigned int awdl_mcs = 7;	/* 0..7; MCS 8/9 are refused (see awdl_mcs_set) */
 +static unsigned int awdl_nss = 1;
++static unsigned int awdl_tx_bw;	/* 0=follow the vdev width, 20, or 80 (VHT only) */
 +static unsigned int awdl_attempts = 3;
 +static unsigned int awdl_amsdu;		/* 0=off, 1=single-wrap, 2=multi-MSDU */
 +static unsigned int awdl_amsdu_max = 5;
@@ -1065,6 +1175,8 @@ diff --git a/core/wma/src/wma_awdl_bridge.h b/core/wma/src/wma_awdl_bridge.h
 +};
 +module_param_cb(awdl_mcs, &awdl_mcs_ops, &awdl_mcs, 0644);
 +MODULE_PARM_DESC(awdl_mcs, "AWDL QoS Data MCS index when awdl_phy!=0 (0..7, default 7)");
++module_param(awdl_tx_bw, uint, 0644);
++MODULE_PARM_DESC(awdl_tx_bw, "AWDL VHT TX bandwidth: 0=follow vdev width, 20 or 80 MHz");
 +module_param(awdl_nss, uint, 0644);
 +MODULE_PARM_DESC(awdl_nss, "AWDL QoS Data spatial streams when awdl_phy!=0 (1..2)");
 +module_param(awdl_amsdu, uint, 0644);
@@ -1488,7 +1600,11 @@ diff --git a/core/wma/src/wma_awdl_bridge.h b/core/wma/src/wma_awdl_bridge.h
 +			wma_update_tx_send_params(&mgmt.tx_param, awdl_rate_id());
 +			mgmt.tx_param.frame_type = WMA_TX_SEND_DATA_TYPE;
 +			mgmt.tx_param.retry_limit = item->attempts;
-+			mgmt.tx_param.bw_mask = BIT(2); /* 20 MHz */
++			/* bw_mask: BIT(2)=20 MHz, BIT(4)=80 MHz; 80 only for VHT */
++			mgmt.tx_param.bw_mask = (phy == 3 &&
++				(READ_ONCE(awdl_tx_bw) == 80 ||
++				 (!READ_ONCE(awdl_tx_bw) && hdd_awdl_bw80_active()))) ?
++				BIT(4) : BIT(2);
 +			if (phy) {
 +				mgmt.tx_param.preamble_type = BIT(phy);
 +				mgmt.tx_param.mcs_mask = BIT(mcs);

@@ -21,7 +21,7 @@ diff --git a/components/target_if/p2p/src/target_if_p2p.c b/components/target_if
 diff --git a/core/hdd/inc/wlan_awdl_api.h b/core/hdd/inc/wlan_awdl_api.h
 --- a/core/hdd/inc/wlan_awdl_api.h	1970-01-01 08:00:00
 +++ b/core/hdd/inc/wlan_awdl_api.h	2026-12-04 21:17:56
-@@ -0,0 +1,42 @@
+@@ -0,0 +1,43 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/* Cross-TU prototypes for SM8750 peach_v2 concurrent AWDL support. */
 +#ifndef _WLAN_AWDL_API_H_
@@ -47,6 +47,7 @@ diff --git a/core/hdd/inc/wlan_awdl_api.h b/core/hdd/inc/wlan_awdl_api.h
 +bool awdl_rx_filter_reply(struct wlan_objmgr_psoc *psoc,
 +			  uint32_t vdev_id, uint32_t status);
 +void wma_awdl_bridge_get_stats(char *buf, size_t len);
++void wma_awdl_bridge_get_tune(unsigned int *amsdu, unsigned int *win);
 +
 +/* HDD concurrent AWDL + DP monitor coexist flags (core/hdd/src/wlan_hdd_awdl.h) */
 +bool hdd_awdl_mon_coexist_owned(void);
@@ -67,7 +68,7 @@ diff --git a/core/hdd/inc/wlan_awdl_api.h b/core/hdd/inc/wlan_awdl_api.h
 diff --git a/core/hdd/src/wlan_hdd_awdl.h b/core/hdd/src/wlan_hdd_awdl.h
 --- a/core/hdd/src/wlan_hdd_awdl.h	1970-01-01 08:00:00
 +++ b/core/hdd/src/wlan_hdd_awdl.h	2026-12-04 22:06:00
-@@ -0,0 +1,660 @@
+@@ -0,0 +1,662 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/*
 + * Concurrent SM8750 peach_v2 AWDL controller for awdlmon0 + NDI vdev.
@@ -702,9 +703,11 @@ diff --git a/core/hdd/src/wlan_hdd_awdl.h b/core/hdd/src/wlan_hdd_awdl.h
 +	const char *mon_name = "none";
 +	int mon_vdev = -1, ndi_vdev = -1;
 +	bool mon_up = false;
++	unsigned int amsdu = 0, win = 0;
 +
 +	(void)kp;
 +	wma_awdl_bridge_get_stats(stats, sizeof(stats));
++	wma_awdl_bridge_get_tune(&amsdu, &win);
 +	if (hdd_awdl_mon_adapter) {
 +		mon_name = hdd_awdl_mon_adapter->dev->name;
 +		mon_vdev = hdd_awdl_mon_adapter->deflink->vdev_id;
@@ -715,11 +718,11 @@ diff --git a/core/hdd/src/wlan_hdd_awdl.h b/core/hdd/src/wlan_hdd_awdl.h
 +		ndi_vdev = hdd_awdl_ndi_adapter->deflink->vdev_id;
 +
 +	return scnprintf(buf, 512,
-+			 "enabled=%u mon=%s up=%u mon_vdev=%d ndi_vdev=%d freq=%u bw=%u mac=%pM %s\n",
++			 "enabled=%u mon=%s up=%u mon_vdev=%d ndi_vdev=%d freq=%u bw=%u amsdu=%u win=%u mac=%pM %s\n",
 +			 READ_ONCE(hdd_awdl_enabled) ? 1 : 0,
 +			 mon_name, mon_up ? 1 : 0, mon_vdev, ndi_vdev,
 +			 READ_ONCE(hdd_awdl_freq_mhz), READ_ONCE(hdd_awdl_bw_active),
-+			 hdd_awdl_mac_addr, stats);
++			 amsdu, win, hdd_awdl_mac_addr, stats);
 +}
 +static const struct kernel_param_ops hdd_awdl_status_ops = {
 +	.get = hdd_awdl_status_get,
@@ -1074,7 +1077,7 @@ diff --git a/core/hdd/src/wlan_hdd_nan_datapath.c b/core/hdd/src/wlan_hdd_nan_da
 diff --git a/core/wma/src/wma_awdl_bridge.h b/core/wma/src/wma_awdl_bridge.h
 --- a/core/wma/src/wma_awdl_bridge.h	1970-01-01 08:00:00
 +++ b/core/wma/src/wma_awdl_bridge.h	2026-12-04 21:17:56
-@@ -0,0 +1,1270 @@
+@@ -0,0 +1,1308 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/*
 + * Concurrent SM8750 peach_v2 AWDL raw 802.11 TX bridge & RX MAC filter.
@@ -1101,6 +1104,12 @@ diff --git a/core/wma/src/wma_awdl_bridge.h b/core/wma/src/wma_awdl_bridge.h
 +#define AWDL_AGG_HARD_MAX	5u
 +#define AWDL_AMSDU_OVERHEAD(n)	((n) * (AWDL_AGG_SUB_HDR + 3u))
 +
++/* Sentinel for "the user has not written this parameter". Left at it, the value
++ * follows the channel (5 GHz uses the tuned defaults, 2.4 GHz stays off); a
++ * written value, including an explicit 0, is always used verbatim.
++ */
++#define AWDL_PARAM_AUTO		0xffffffffu
++
 +/* Runtime-tunable TX parameters */
 +static unsigned int awdl_rate_mbps = 6;
 +static unsigned int awdl_phy = 3;	/* 0=OFDM, 2=HT, 3=VHT; 3 only applies on 5 GHz */
@@ -1110,7 +1119,7 @@ diff --git a/core/wma/src/wma_awdl_bridge.h b/core/wma/src/wma_awdl_bridge.h
 +static unsigned int awdl_rate_adapt;	/* 1=MCS follows the TX completion ratio, 0=fixed awdl_mcs (default) */
 +static unsigned int awdl_ra_mcs = 7;	/* MCS in use while awdl_rate_adapt=1 (<= awdl_mcs) */
 +static unsigned int awdl_attempts = 3;
-+static unsigned int awdl_amsdu;		/* 0=off, 1=single-wrap, 2=multi-MSDU */
++static unsigned int awdl_amsdu = AWDL_PARAM_AUTO;	/* AUTO=per channel (2 on 5 GHz), 0=off, 1=single-wrap, 2=multi-MSDU */
 +static unsigned int awdl_amsdu_max = 5;
 +static unsigned int awdl_amsdu_bytes = 7935;
 +static unsigned int awdl_collect_us = 1000;
@@ -1190,7 +1199,7 @@ diff --git a/core/wma/src/wma_awdl_bridge.h b/core/wma/src/wma_awdl_bridge.h
 +module_param(awdl_nss, uint, 0644);
 +MODULE_PARM_DESC(awdl_nss, "AWDL QoS Data spatial streams when awdl_phy!=0 (1..2)");
 +module_param(awdl_amsdu, uint, 0644);
-+MODULE_PARM_DESC(awdl_amsdu, "AWDL A-MSDU aggregation: 0=off, 1=single, 2=multi-MSDU");
++MODULE_PARM_DESC(awdl_amsdu, "AWDL A-MSDU aggregation: unset=2 on 5 GHz and 0 on 2.4 GHz, 0=off, 1=single, 2=multi-MSDU");
 +module_param(awdl_amsdu_max, uint, 0644);
 +MODULE_PARM_DESC(awdl_amsdu_max, "AWDL A-MSDU max subframes (1..5)");
 +module_param(awdl_amsdu_bytes, uint, 0644);
@@ -1355,14 +1364,37 @@ diff --git a/core/wma/src/wma_awdl_bridge.h b/core/wma/src/wma_awdl_bridge.h
 + * class 1 = anything else (firmware discard). Bucket b: 0 <128us, then <256us, <512us, ... , last >=32ms.
 + */
 +/* TX window: with awdl_tx_window=N (N>0) at most N frames sit in the firmware's mgmt TX queue; further
-+ * frames wait in the bridge queue, where A-MSDU aggregation can merge them. 0 = no limit (default).
++ * frames wait in the bridge queue, where A-MSDU aggregation can merge them. Left at AWDL_PARAM_AUTO it
++ * is 4 on 5 GHz and 0 (unlimited) on 2.4 GHz; a written value is used as is, 0 = unlimited.
 + * If no completion arrives for 200 ms the limit is ignored so a lost completion cannot stall TX.
 + */
-+static unsigned int awdl_tx_window;
++static unsigned int awdl_tx_window = AWDL_PARAM_AUTO;
 +static atomic_t awdl_fw_inflight = ATOMIC_INIT(0);
 +static atomic64_t awdl_last_cmp_ns = ATOMIC64_INIT(0);
 +module_param(awdl_tx_window, uint, 0644);
-+MODULE_PARM_DESC(awdl_tx_window, "Max WMI mgmt-TX frames in flight, 0 = unlimited (default)");
++MODULE_PARM_DESC(awdl_tx_window, "Max WMI mgmt-TX frames in flight: unset=4 on 5 GHz and 0 on 2.4 GHz, 0 = unlimited");
++
++static inline bool awdl_5ghz(void)
++{
++	return READ_ONCE(awdl_bridge_freq) >= 5000;
++}
++
++/* Effective values: an untouched parameter follows the channel; anything the
++ * user wrote, including an explicit 0, is used as is.
++ */
++static inline unsigned int awdl_amsdu_eff(void)
++{
++	unsigned int v = READ_ONCE(awdl_amsdu);
++
++	return v != AWDL_PARAM_AUTO ? v : (awdl_5ghz() ? 2u : 0u);
++}
++
++static inline unsigned int awdl_tx_window_eff(void)
++{
++	unsigned int v = READ_ONCE(awdl_tx_window);
++
++	return v != AWDL_PARAM_AUTO ? v : (awdl_5ghz() ? 4u : 0u);
++}
 +
 +#define AWDL_LAT_B 10
 +static bool awdl_lat_dbg;
@@ -1504,7 +1536,7 @@ diff --git a/core/wma/src/wma_awdl_bridge.h b/core/wma/src/wma_awdl_bridge.h
 +	if (buf)
 +		cds_packet_free(buf);
 +	awdl_bridge_done();
-+	if (READ_ONCE(awdl_tx_window))
++	if (awdl_tx_window_eff())
 +		awdl_collect_expire(&awdl_collect_timer);	/* a slot opened: wake the worker */
 +	return QDF_STATUS_SUCCESS;
 +}
@@ -1606,7 +1638,7 @@ diff --git a/core/wma/src/wma_awdl_bridge.h b/core/wma/src/wma_awdl_bridge.h
 +	struct awdl_bridge_item *it;
 +	u64 elapsed_ns, budget_ns;
 +
-+	if (READ_ONCE(awdl_amsdu) != 2 || !lead->agg.eligible ||
++	if (awdl_amsdu_eff() != 2 || !lead->agg.eligible ||
 +	    !collect_us || goal < 2 || !awdl_bridge_accepting)
 +		return 0;
 +
@@ -1684,7 +1716,7 @@ diff --git a/core/wma/src/wma_awdl_bridge.h b/core/wma/src/wma_awdl_bridge.h
 +		item = list_first_entry(&awdl_bridge_queue,
 +					struct awdl_bridge_item, list);
 +		{
-+			unsigned int win = READ_ONCE(awdl_tx_window);
++			unsigned int win = awdl_tx_window_eff();
 +
 +			if (win && atomic_read(&awdl_fw_inflight) >= (int)win &&
 +			    ktime_get_ns() - (u64)atomic64_read(&awdl_last_cmp_ns) <
@@ -1715,7 +1747,7 @@ diff --git a/core/wma/src/wma_awdl_bridge.h b/core/wma/src/wma_awdl_bridge.h
 +		    !wmi_service_enabled(wma->wmi_handle, wmi_service_mgmt_tx_wmi))
 +			goto drop;
 +
-+		if (READ_ONCE(awdl_amsdu) == 2 && item->agg.eligible)
++		if (awdl_amsdu_eff() == 2 && item->agg.eligible)
 +			nfol = awdl_agg_gather(item, fol);
 +
 +		if (nfol) {
@@ -1750,7 +1782,7 @@ diff --git a/core/wma/src/wma_awdl_bridge.h b/core/wma/src/wma_awdl_bridge.h
 +		}
 +
 +		/* Single-subframe A-MSDU wrap mode (awdl_amsdu == 1) */
-+		if (!nfol && READ_ONCE(awdl_amsdu) == 1 &&
++		if (!nfol && awdl_amsdu_eff() == 1 &&
 +		    data[0] == 0x88 && data[1] == 0x00 && len > AWDL_AGG_QOS_HDR) {
 +			uint16_t plen = len - AWDL_AGG_QOS_HDR;
 +
@@ -2244,6 +2276,15 @@ diff --git a/core/wma/src/wma_awdl_bridge.h b/core/wma/src/wma_awdl_bridge.h
 +		  (long long)atomic64_read(&awdl_tx_last_status),
 +		  READ_ONCE(awdl_ra_mcs),
 +		  rx_armed, rx_active, rx_reply);
++}
++
++/* Values the TX path is actually using (defaults resolved for the channel). */
++void wma_awdl_bridge_get_tune(unsigned int *amsdu, unsigned int *win)
++{
++	if (amsdu)
++		*amsdu = awdl_amsdu_eff();
++	if (win)
++		*win = awdl_tx_window_eff();
 +}
 +
 +static int awdl_tx_stats_get(char *buf, const struct kernel_param *kp)

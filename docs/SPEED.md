@@ -9,9 +9,12 @@
 | `awdl_bw` | 80 | Width of the monitor and NDI vdevs: 80 or 20. Read at `awdl_enable=1`, so set it before. Channel 149 uses the block centred on 155. If firmware refuses 80 MHz the driver logs `falling back to 20 MHz` and runs at 20 |
 | `awdl_tx_bw` | 0 | TX bandwidth: 0 follows the vdev, 20 or 80 forces it |
 | `awdl_rate_adapt` | 0 | 1 lowers or raises the TX MCS within 0..`awdl_mcs` from completion status; 0 keeps `awdl_mcs` fixed |
+| `awdl_amsdu` | auto | A-MSDU aggregation of AWDL data frames: 0 off, 1 single-wrap, 2 multi-MSDU. Untouched it is 2 on 5 GHz and 0 on 2.4 GHz; a written value, including an explicit 0, is used as is |
+| `awdl_tx_window` | auto | Max WMI mgmt-TX frames in flight; frames beyond it wait in the bridge queue where A-MSDU can merge them. Untouched it is 4 on 5 GHz and 0 (unlimited) on 2.4 GHz; a written value is used as is |
 | `awdl_ra_dbg` (read-only) | | Completion status histogram (status 0..7) per frame class, plus RA window counters |
 
-`awdl_status` shows `bw=` (width the monitor vdev came up with) and `ra_mcs=`.
+`awdl_status` shows `bw=` (width the monitor vdev came up with), `amsdu=`/`win=` (the values the TX path is using, defaults
+resolved for the channel) and `ra_mcs=`.
 
 ## Mac side: why the Mac sends VHT 80
 

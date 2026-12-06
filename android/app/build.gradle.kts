@@ -1,6 +1,7 @@
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
+    // AGP 9 compiles Kotlin itself (built-in Kotlin), so org.jetbrains.kotlin.android is gone.
+    // The Compose compiler plugin still has to be applied explicitly.
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
@@ -58,13 +59,15 @@ android {
         }
     }
 
-    sourceSets["main"].assets.srcDir(payloadAssets)
+    // AGP 9 rejects Provider instances in the SourceSet API; resolve to a File.
+    // The syncPayload task wiring below still guarantees it is populated first.
+    sourceSets["main"].assets.srcDir(payloadAssets.get().asFile)
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions { jvmTarget = "17" }
+    // Built-in Kotlin takes jvmTarget from compileOptions.targetCompatibility (17).
     buildFeatures { compose = true }
 
     packaging {
@@ -83,7 +86,7 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("androidx.activity:activity-compose:1.9.3")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
 
     val composeBom = platform("androidx.compose:compose-bom:2024.12.01")
     implementation(composeBom)

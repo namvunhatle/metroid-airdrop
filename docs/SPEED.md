@@ -60,3 +60,31 @@ Channel 149, VHT80, VHT MCS 7, Mac idle, about 50 MB file, both directions compl
 | Phone to Mac | ~72 KB/s | ~265 KB/s, estimated from the interface byte counters |
 
 `ra_mcs` stayed at 7 and `tx_drop` at 0 in both runs.
+
+## AWDL schedule in owly (issues #8, #16)
+
+`userspace/patches/upstream/0010` and `0011`.
+
+- **Election**: the shared-channel mode ranked masters by counter first, a Mac ranks by metric first, so the two could disagree and swap masters. Both modes now rank by metric first, and the node already followed is kept when another ties it on rank.
+- **Sequence**: the phone is parked on channel 149, so it announces 149 in every slot except those where the master is on channel 6 (before: only the slots the master already spent on 149).
+- **Clock**: it follows the master's sync, stepping only when the announced boundary differs by a TU or more.
+- **Counters**: the `STATS` line shows `self_master`, election changes, sequence changes, clock steps and the number of 149 slots.
+- **Discovery**: the mDNS browser asks with the QU bit and repeats early queries (250 ms, doubling to 2 s, was 1 s doubling to 10 s). The responder already answered queries at once.
+
+Measured with Mac idle, channel 149, 400 s ping (Mac to phone) with the old and the new build:
+
+| | old owly | new owly |
+|---|---|---|
+| ping loss | 1.2% | 0% |
+| RTT min / avg / max | 4.7 / 141 / 409 ms | 5.1 / 143 / 415 ms |
+| Mac parse errors | 1 | 0 |
+| election / sequence changes | not counted | 1 / 1 (the start) |
+| UDP phone to Mac, 100 pps | 96% | 98% |
+
+The RTT did not move because the Mac itself is on 149 in only 5 of 16 slots when idle (slots 0, 1, 2, 9, 10; slot 8 on channel 6, the rest not available), and the longest gap is 5 slots. The phone cannot widen that; the Mac chooses its own sequence. Whether it widens during a transfer, and the AirDrop and scan numbers, still need a run through the app.
+
+### Discovery (issue #16): why the phone did not list the Mac
+
+A Mac answers an mDNS query from a peer on AWDL with a unicast packet to port 5353. The receiver that runs all the time holds that port with `SO_REUSEPORT`, and the kernel hands a unicast packet to only one of the sockets sharing it, so the `browse` process never saw the answer and listed nothing, while the Mac still saw the phone (it learns the phone from the phone's own announcements). Patch `0014` makes the browser ask from an ephemeral port (RFC 6762 §6.7), so the answer comes back to it. `0011` no longer sets QU, `0012` and `0013` print what the browser sees.
+
+On the bench with the Mac in Finder > AirDrop (Everyone), `owly browse` found the Mac in 3 of 3 runs of 12 s and listed it after one `/Discover` of about 100 ms. Runs limited to 5 to 6 s found it 8 of 20 and 1 of 20 times, in long stretches either way, so the Mac is sometimes not answering at all (its AWDL schedule state flips between Idle, Data and Infra Priority). Gate 19 of 20 is not met yet.

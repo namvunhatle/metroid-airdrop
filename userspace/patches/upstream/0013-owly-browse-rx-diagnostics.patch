@@ -1,0 +1,30 @@
+diff --git a/crates/owly-airdrop/src/driver/mdns.rs b/crates/owly-airdrop/src/driver/mdns.rs
+index 6361d2f..2c1fc11 100644
+--- a/crates/owly-airdrop/src/driver/mdns.rs
++++ b/crates/owly-airdrop/src/driver/mdns.rs
+@@ -191,11 +191,22 @@ impl Mdns {
+                 }
+                 received = socket.recv_from(&mut buf) => {
+                     let Ok((n, from)) = received else { continue };
+-                    if self.on_this_link(from).is_none() {
++                    let on_link = self.on_this_link(from).is_some();
++                    eprintln!("mdns: rx {n} B from {from} on_link {on_link}");
++                    if !on_link {
+                         continue;
+                     }
+-                    if let Ok(message) = Message::decode(&buf[..n]) {
+-                        browser.handle(&message, Instant::now());
++                    match Message::decode(&buf[..n]) {
++                        Ok(message) => {
++                            eprintln!(
++                                "mdns: msg response {} answers {} additional {}",
++                                message.response,
++                                message.answers.len(),
++                                message.additional.len()
++                            );
++                            browser.handle(&message, Instant::now());
++                        }
++                        Err(e) => eprintln!("mdns: decode error {e:?}"),
+                     }
+                 }
+             }

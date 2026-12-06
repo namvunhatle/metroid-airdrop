@@ -88,3 +88,19 @@ The RTT did not move because the Mac itself is on 149 in only 5 of 16 slots when
 A Mac answers an mDNS query from a peer on AWDL with a unicast packet to port 5353. The receiver that runs all the time holds that port with `SO_REUSEPORT`, and the kernel hands a unicast packet to only one of the sockets sharing it, so the `browse` process never saw the answer and listed nothing, while the Mac still saw the phone (it learns the phone from the phone's own announcements). Patch `0014` makes the browser ask from an ephemeral port (RFC 6762 §6.7), so the answer comes back to it. `0011` no longer sets QU, `0012` and `0013` print what the browser sees.
 
 On the bench with the Mac in Finder > AirDrop (Everyone), `owly browse` found the Mac in 3 of 3 runs of 12 s and listed it after one `/Discover` of about 100 ms. Runs limited to 5 to 6 s found it 8 of 20 and 1 of 20 times, in long stretches either way, so the Mac is sometimes not answering at all (its AWDL schedule state flips between Idle, Data and Infra Priority). Gate 19 of 20 is not met yet.
+
+## Phone to Mac TX ceiling (issue #18)
+
+Measured with UDP 1200 B on channel 149, VHT80, MCS 7, Mac idle:
+
+- The driver queue is not the limit (`tx_pend` ~0). The firmware serves WMI mgmt TX one frame at a time, about 2.7 ms plus 0.6 ms per
+  attempt, independent of frame size. About 30 frames fit in its queue; the rest complete with status 1 (DISCARD) after 8-16 ms.
+  Default driver: ~220 frames/s go out, 85% of the frames offered at 1500 pps are discarded, the Mac receives ~100-170 pps.
+- The Mac receives in bursts (roughly 250 ms on, 300 ms off at 64 ms resolution), so about half of what is sent is lost on air.
+- `awdl_amsdu=2` (already in the driver, default 0) merges up to 5 MSDUs per frame: ~95 to ~470 pps at 2000 pps offered.
+- `awdl_tx_window=N` (default 0 = old behaviour) keeps at most N frames in the firmware; the rest wait in the bridge queue and aggregate.
+  No discards, ~380 frames/s. With `awdl_amsdu=2 awdl_tx_window=4`: ~700 pps (about 850 KB/s UDP), 7x the default.
+- `awdl_lat_dbg=1` then `awdl_lat_stats` show per-frame submit-to-completion latency, queue wait and frames in flight.
+- `/data/local/tmp/awdl-tune.conf` (lines `awdl_amsdu=2`) is applied by the app before AWDL starts; no file = driver defaults.
+
+Not yet measured: AirDrop through the app with these settings, TCP behaviour (cwnd, owly "radio full"), TX from the NDI data path (#10).

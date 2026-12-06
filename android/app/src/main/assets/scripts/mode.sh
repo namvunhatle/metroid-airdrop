@@ -88,6 +88,15 @@ start_awdl() {
   echo $CHANNEL > $P/awdl_freq 2>/dev/null; say "awdl_freq=$(cat $P/awdl_freq 2>/dev/null) (channel $CHANNEL)"
   case $CHANNEL in 6) want=2437;; 44) want=5220;; 149) want=5745;; *) want=$CHANNEL;; esac
   [ "$(cat $P/awdl_freq 2>/dev/null)" = "$want" ] || { say "awdl_freq not accepted"; return 4; }
+  # Optional driver tuning for measurements: /data/local/tmp/awdl-tune.conf holds "awdl_name=value" lines
+  # (for example awdl_amsdu=2). Absent file = driver defaults. Only awdl_* writable parameters are touched.
+  if [ -f /data/local/tmp/awdl-tune.conf ]; then
+    while IFS='=' read -r k v; do
+      case $k in awdl_enable|awdl_freq|awdl_status|awdl_ra_dbg|awdl_lat_stats|awdl_[a-z0-9_]*)
+        case $k in awdl_enable|awdl_freq) continue;; esac
+        [ -w $P/$k ] && echo "$v" > $P/$k 2>/dev/null && say "tune $k=$(cat $P/$k 2>/dev/null)";; esac
+    done < /data/local/tmp/awdl-tune.conf
+  fi
   echo 1 > $P/awdl_enable
   [ "$(cat $P/awdl_enable 2>/dev/null)" = 1 ] || { say "awdl_enable failed"; return 4; }
   ip link set awdlmon0 up || { say "awdlmon0 up failed"; return 4; }

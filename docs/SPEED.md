@@ -51,7 +51,7 @@ it does not describe what firmware received. Firmware accepted the start (no fal
 
 - MCS 8/9 on the phone TX side are blocked.
 - 80 MHz applies to 5 GHz blocks only; channel 6 stays 20 MHz.
-- Phone to Mac is still slower than Mac to phone: the phone sends one frame at a time (no A-MPDU, issue #10).
+- Phone to Mac is still slower than Mac to phone: the phone sends one frame at a time (no A-MPDU, issue #10) and does not yet send only in the Mac's listening windows (issue #11).
 
 ## AirDrop through the app
 

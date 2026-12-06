@@ -1,6 +1,7 @@
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
+    // AGP 9 compiles Kotlin itself (built-in Kotlin), so org.jetbrains.kotlin.android is gone.
+    // The Compose compiler plugin still has to be applied explicitly.
     id("org.jetbrains.kotlin.plugin.compose")
 }
 

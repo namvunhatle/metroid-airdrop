@@ -7,6 +7,30 @@ WCN7851) to the Nothing Phone (3): patched Qualcomm WLAN driver + a userspace AW
 > **Experimental. Needs a rooted phone. Only matches OS build `C5.0-260924` (kernel `6.6.127-android15-8`).**
 > After an OTA the module must be rebuilt. Not affiliated with Apple, Nothing or Qualcomm.
 
+## AirDrop works
+
+Real devices, real transfers, a Nothing Phone (3) with no Apple hardware involved. Screenshots from a test on 2026-12-06.
+
+<p align="center">
+  <img src="docs/images/iphone-to-phone.jpg" alt="An iPhone finds the Phone (3) in its AirDrop sheet; the phone shows 'iPhone wants to send' with Accept and Decline" width="62%">
+  <img src="docs/images/phone-share-sheet.jpg" alt="Phone (3) share sheet showing the file as sent to the Mac" width="30%">
+</p>
+
+- **iPhone sees the phone** in its AirDrop sheet as `namvunhatle Phone (3)`, and the phone raises the incoming-file prompt
+  ("iPhone wants to send ...", Accept / Decline). Wi-Fi is off, as expected in AirDrop mode.
+- **Phone → Mac:** the app's share sheet lists the nearby Macs ("Very close") and ends in "Sent ... · 1.1 MB" for the PNG sent to the Mac.
+
+<p align="center">
+  <img src="docs/images/mac-sending.png" alt="macOS AirDrop window sending to the Phone (3)" width="46%">
+  <img src="docs/images/mac-incoming.png" alt="macOS notification: the Phone (3) would like to share a photo, Decline or Accept" width="46%">
+</p>
+
+- **Mac → phone:** Finder's AirDrop window shows the phone as a peer and sends to it.
+- **Phone → Mac:** macOS shows "namvunhatle's Phone (3) would like to share a photo" with Accept / Decline.
+
+The Mac and the phone each need the other in range and set to receive from **Everyone**. See [Status](#status) for what is
+verified end to end and what is still slow or untested; the screenshots show the handshake, not throughput.
+
 ## Status
 
 | Area | State |

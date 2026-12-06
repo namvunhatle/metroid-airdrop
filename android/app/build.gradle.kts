@@ -59,7 +59,9 @@ android {
         }
     }
 
-    sourceSets["main"].assets.srcDir(payloadAssets)
+    // AGP 9 rejects Provider instances in the SourceSet API; resolve to a File.
+    // The syncPayload task wiring below still guarantees it is populated first.
+    sourceSets["main"].assets.srcDir(payloadAssets.get().asFile)
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

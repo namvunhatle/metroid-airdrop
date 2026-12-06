@@ -1,3 +1,5 @@
+SPDX-License-Identifier: GPL-3.0-only
+
 diff --git a/crates/owly-awdl/src/node.rs b/crates/owly-awdl/src/node.rs
 index fdb7f76..80742bd 100644
 --- a/crates/owly-awdl/src/node.rs

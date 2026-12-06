@@ -1,3 +1,5 @@
+SPDX-License-Identifier: GPL-3.0-only
+
 diff --git a/crates/owly-airdrop/src/driver/staging.rs b/crates/owly-airdrop/src/driver/staging.rs
 index 6f406d1..1fbf8fb 100644
 --- a/crates/owly-airdrop/src/driver/staging.rs

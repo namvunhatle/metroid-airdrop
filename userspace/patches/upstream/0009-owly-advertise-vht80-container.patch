@@ -1,3 +1,5 @@
+SPDX-License-Identifier: GPL-3.0-only
+
 diff --git a/crates/owly-awdl/src/tlv.rs b/crates/owly-awdl/src/tlv.rs
 index b2e2141..dd9c90a 100644
 --- a/crates/owly-awdl/src/tlv.rs

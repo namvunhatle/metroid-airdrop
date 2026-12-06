@@ -41,7 +41,7 @@ verified end to end and what is still slow or untested; the screenshots show the
 | Phone shows up in Finder's AirDrop as "Nothing Phone 3" | works |
 | **Phone → Mac** AirDrop through the Android app (with its BLE wake beacon), SHA-256 verified | works (small files tested; slow) |
 | Android app (`android/`: one-screen UI, share sheet, Accept/Decline notifications, auto-off, BLE beacon, embeds the `.ko` + owly) | builds in CI; tested on the phone (mode on/off, Mac → phone, phone → Mac) |
-| Speed | slow: phone → Mac AirDrop ~72 KB/s on channel 149 (one run). Raw UDP phone → Mac delivery: ~26% on channel 6, ~57% on 149, ~97% on 149 with VHT TX (`awdl_phy=3 awdl_mcs=7`, not yet the default). Mac → phone raw ceiling ~350 KB/s (monitor + userspace data path, no A-MPDU) |
+| Speed | slow: phone → Mac AirDrop ~72 KB/s on channel 149 (one run). Raw UDP phone → Mac delivery: ~26% on channel 6, ~57% on 149, ~97% on 149 with VHT TX (`awdl_phy=3 awdl_mcs=7`, now the default on 5 GHz). Mac → phone raw ceiling ~350 KB/s (monitor + userspace data path, no A-MPDU) |
 | Wi-Fi while AirDrop runs | **off**: WCN7750 has no DBS, so "AirDrop mode" is exclusive |
 | Boot persistence | none: temp root; the module lives in RAM and is gone after reboot |
 | Mac log `AWDL AF parse error` | seen, correlated with owly election changes, not fixed |

@@ -1,3 +1,5 @@
+SPDX-License-Identifier: GPL-2.0-only
+
 diff --git a/dp/wifi3.0/monitor/1.0/dp_rx_mon_dest_1.0.c b/dp/wifi3.0/monitor/1.0/dp_rx_mon_dest_1.0.c
 --- a/dp/wifi3.0/monitor/1.0/dp_rx_mon_dest_1.0.c	2026-12-04 21:17:03
 +++ b/dp/wifi3.0/monitor/1.0/dp_rx_mon_dest_1.0.c	2026-12-04 21:17:56

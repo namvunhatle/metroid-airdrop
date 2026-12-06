@@ -1,3 +1,5 @@
+SPDX-License-Identifier: GPL-3.0-only
+
 diff --git a/crates/owly-cli/src/airdrop.rs b/crates/owly-cli/src/airdrop.rs
 index c7d9627..813d7ca 100644
 --- a/crates/owly-cli/src/airdrop.rs

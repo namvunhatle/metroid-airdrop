@@ -1,3 +1,5 @@
+SPDX-License-Identifier: GPL-3.0-only
+
 diff --git a/crates/owly-airdrop/src/driver/mdns.rs b/crates/owly-airdrop/src/driver/mdns.rs
 index 2c1fc11..5072434 100644
 --- a/crates/owly-airdrop/src/driver/mdns.rs

@@ -1,3 +1,5 @@
+SPDX-License-Identifier: GPL-3.0-only
+
 diff --git a/crates/owly-awdl/src/frame.rs b/crates/owly-awdl/src/frame.rs
 index 95e80d7..a969bcd 100644
 --- a/crates/owly-awdl/src/frame.rs

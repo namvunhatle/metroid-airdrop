@@ -14,7 +14,7 @@ Example: `fix(owly): reuse restored source dir instead of re-cloning`
 ## Pull requests
 
 - Title must follow Conventional Commits (`type(scope): summary`): the `pr-title` workflow checks every pull request.
-- One branch per change. Do not merge `main` into your branch to resolve conflicts; rebase or ask.
+- One branch per change.
 - Merge is squash-only, so the PR title becomes the commit on `main`.
 - Fill the PR template: summary, `Closes #<issue>`, and how it was verified (CI run URL or on-device result).
 
@@ -24,6 +24,13 @@ Example: `fix(owly): reuse restored source dir instead of re-cloning`
 - Labels: `bug`, `enhancement`, `documentation`, `chore`; `area:kernel`, `area:userspace`, `area:android`, `area:ci`;
   plus `performance`, `good first issue`, `help wanted`, `blocked`.
 - `.github/labels.yml` is the source of truth; `sync-labels` applies it to the repository on `main`.
+
+## License of contributions
+
+Patches under `kernel/patches/` are contributed under **GPL-2.0-only**, since they modify Qualcomm's GPL-2.0 WLAN
+driver. Patches under `userspace/patches/` that touch `owly` are contributed under **GPL-3.0-only**, since OWL is
+GPL-3.0. Code we write ourselves (scripts, tools, the Android app) stays MIT. See `kernel/LICENSE.md`,
+`userspace/LICENSE.md` and `LICENSE`.
 
 ## Before sending a change
 Kernel changes must keep `kernel/scripts/verify_abi.sh` passing (CI runs it). Never commit Nothing/Qualcomm binaries,

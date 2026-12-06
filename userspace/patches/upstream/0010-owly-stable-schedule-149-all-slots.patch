@@ -1,3 +1,5 @@
+SPDX-License-Identifier: GPL-3.0-only
+
 diff --git a/crates/owly-awdl/src/channel.rs b/crates/owly-awdl/src/channel.rs
 index 3fdbc89..cbdb311 100644
 --- a/crates/owly-awdl/src/channel.rs

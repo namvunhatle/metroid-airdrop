@@ -1,3 +1,5 @@
+SPDX-License-Identifier: GPL-3.0-only
+
 diff --git a/crates/owly-airdrop/src/driver/receiver.rs b/crates/owly-airdrop/src/driver/receiver.rs
 index e0a80be..cfec681 100644
 --- a/crates/owly-airdrop/src/driver/receiver.rs

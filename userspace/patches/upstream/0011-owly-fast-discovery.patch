@@ -1,3 +1,5 @@
+SPDX-License-Identifier: GPL-3.0-only
+
 diff --git a/crates/owly-airdrop/src/proto/mdns.rs b/crates/owly-airdrop/src/proto/mdns.rs
 index 3282c11..07eaff5 100644
 --- a/crates/owly-airdrop/src/proto/mdns.rs

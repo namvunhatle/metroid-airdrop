@@ -1,3 +1,5 @@
+SPDX-License-Identifier: GPL-2.0-only
+
 diff --git a/components/target_if/p2p/src/target_if_p2p.c b/components/target_if/p2p/src/target_if_p2p.c
 --- a/components/target_if/p2p/src/target_if_p2p.c	2026-12-04 21:17:03
 +++ b/components/target_if/p2p/src/target_if_p2p.c	2026-12-04 21:17:56

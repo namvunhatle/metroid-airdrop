@@ -1,3 +1,5 @@
+SPDX-License-Identifier: GPL-3.0-only
+
 diff --git a/crates/owly-radio/src/native.rs b/crates/owly-radio/src/native.rs
 index 02dac1c..20bbf6f 100644
 --- a/crates/owly-radio/src/native.rs

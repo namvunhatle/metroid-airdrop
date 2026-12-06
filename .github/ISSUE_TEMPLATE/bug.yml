@@ -1,0 +1,51 @@
+name: Bug report
+description: Something does not work as documented.
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not paste firmware or driver binaries, full packet captures, MAC addresses, hostnames or anything else
+        that identifies a device or network. Trim logs to the lines that matter.
+  - type: textarea
+    id: description
+    attributes:
+      label: What happens
+      description: The symptom, what you expected, and how often it happens.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. ...
+        2. ...
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device and firmware
+      description: Phone model/codename, OS build, kernel version, and the AirDrop artifacts in use.
+      placeholder: "Nothing Phone (3), C5.0-260924, 6.6.127-android15-8"
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs
+      description: Trimmed log lines, commands that produced them, and the CI run URL when the failure is in CI.
+      render: shell
+    validations:
+      required: false
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: Safety
+      options:
+        - label: The phone is back on the stock driver, or I say what state it is in.
+          required: true
+        - label: I removed personal information, MAC addresses and third-party proprietary binaries from this report.
+          required: true

@@ -1,0 +1,37 @@
+name: Feature request
+description: Propose a new capability.
+title: "[feature] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Keep binary artifacts, packet captures and device-identifying details out of this issue.
+  - type: textarea
+    id: description
+    attributes:
+      label: What and why
+      description: The capability, the problem it solves, and who benefits.
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: How do we know it's done
+      description: Measurable acceptance criteria. Say how it will be verified (CI, on-device, benchmark).
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Other approaches, including doing nothing. Optional.
+    validations:
+      required: false
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: Safety
+      options:
+        - label: This does not require MCS 8/9 or concurrent Wi-Fi STA + AWDL experiments on the phone.
+          required: true

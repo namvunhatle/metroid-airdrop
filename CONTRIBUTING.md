@@ -11,6 +11,20 @@
 
 Example: `fix(owly): reuse restored source dir instead of re-cloning`
 
+## Pull requests
+
+- Title must follow Conventional Commits (`type(scope): summary`): the `pr-title` workflow checks every pull request.
+- One branch per change.
+- Merge is squash-only, so the PR title becomes the commit on `main`.
+- Fill the PR template: summary, `Closes #<issue>`, and how it was verified (CI run URL or on-device result).
+
+## Issues and labels
+
+- Every bug, feature and planned task gets an issue. A plan that is "for later" lives in an issue, not in chat.
+- Labels: `bug`, `enhancement`, `documentation`, `chore`; `area:kernel`, `area:userspace`, `area:android`, `area:ci`;
+  plus `performance`, `good first issue`, `help wanted`, `blocked`.
+- `.github/labels.yml` is the source of truth; `sync-labels` applies it to the repository on `main`.
+
 ## License of contributions
 
 Patches under `kernel/patches/` are contributed under **GPL-2.0-only**, since they modify Qualcomm's GPL-2.0 WLAN

@@ -1,0 +1,29 @@
+name: pr-title
+
+# Always runs on pull requests, including docs-only ones: the kernel/userspace/android workflows are
+# path-filtered, so this is the check that every PR can satisfy.
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  pull-requests: read
+
+jobs:
+  pr-title:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: amannn/action-semantic-pull-request@v6
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          types: |
+            feat
+            fix
+            ci
+            build
+            docs
+            chore
+            refactor
+            perf
+            test

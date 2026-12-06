@@ -29,7 +29,8 @@ Real devices, real transfers, a Nothing Phone (3) with no Apple hardware involve
 - **Phone → Mac:** macOS shows "namvunhatle's Phone (3) would like to share a photo" with Accept / Decline.
 
 The Mac and the phone each need the other in range and set to receive from **Everyone**. See [Status](#status) for what is
-verified end to end and what is still slow or untested; the screenshots show the handshake, not throughput.
+verified end to end and what is still slow or untested, and [Speed](#speed) for measured throughput; the screenshots show
+the handshake, not speed.
 
 ## Status
 
@@ -37,20 +38,42 @@ verified end to end and what is still slow or untested; the screenshots show the
 |---|---|
 | Driver builds from Nothing's open source, ABI identical to stock (vermagic, 527 symbol CRCs, struct sizes) | works |
 | AWDL RX/TX through firmware, Mac sees the phone as an AWDL peer and elects it master | works |
-| **Mac → phone** AirDrop, SHA-256 verified | works: **~500 KB/s on channel 149** (5 GHz, app default), ~218 KB/s on channel 6 |
+| **Mac → phone** AirDrop, SHA-256 verified | works: **2.81 MB/s average** (2.5–3.0 MB/s between runs; channel 149, VHT80, VHT MCS 7) |
 | Phone shows up in Finder's AirDrop as "Nothing Phone 3" | works |
-| **Phone → Mac** AirDrop through the Android app (with its BLE wake beacon), SHA-256 verified | works (small files tested; slow) |
+| **Phone → Mac** AirDrop through the Android app (with its BLE wake beacon), SHA-256 verified | works: **1.64 MB/s average** (1.6–1.7 MB/s between runs); about 58% of Mac → phone |
 | Android app (`android/`: one-screen UI, share sheet, Accept/Decline notifications, auto-off, BLE beacon, embeds the `.ko` + owly) | builds in CI; tested on the phone (mode on/off, Mac → phone, phone → Mac) |
-| Speed | slow: phone → Mac AirDrop ~72 KB/s on channel 149 (one run). Raw UDP phone → Mac delivery: ~26% on channel 6, ~57% on 149, ~97% on 149 with VHT TX (`awdl_phy=3 awdl_mcs=7`, now the default on 5 GHz). Mac → phone raw ceiling ~350 KB/s (monitor + userspace data path, no A-MPDU) |
+| Speed | works, but below native AirDrop: about 1.64 MB/s phone → Mac and 2.81 MB/s Mac → phone through the app. Phone → Mac saturates around 1.65 MB/s because the firmware sends one frame at a time (no A-MPDU). See [Speed](#speed) |
+| **Device discovery (scan)** | works, **not stable yet**: `owly browse` found the Mac in 3/3 runs of 12 s, but in only 8/20 and 1/20 runs limited to 5–6 s; the app listed it about 10/10 times, with fewer than 20 runs and no timing (issue #16) |
 | Wi-Fi while AirDrop runs | **off**: WCN7750 has no DBS, so "AirDrop mode" is exclusive |
 | Boot persistence | none: temp root; the module lives in RAM and is gone after reboot |
 | Mac log `AWDL AF parse error` | seen, correlated with owly election changes, not fixed |
 
+## Speed
+
+Measured through the app: one Phone (3) and one Mac, channel 149 (5 GHz), VHT80, VHT MCS 7, Mac idle, the same 45.8 MB
+file, three runs per direction. SHA-256 matched in all six transfers and `tx_drop` stayed 0.
+
+| Direction | Average | Between runs | Before |
+|---|---|---|---|
+| Mac → phone | **2.81 MB/s** | 2.5–3.0 MB/s | ~500 KB/s at 20 MHz |
+| Phone → Mac | **1.64 MB/s** | 1.6–1.7 MB/s | ~264 KB/s with VHT80 and the old TX defaults |
+
+Phone → Mac is about 58% of the reverse direction. The phone's firmware sends each frame through management TX and does not
+use A-MPDU, so that direction saturates around 1.65 MB/s with the current runtime parameters (A-MSDU 2, TX window 4 on
+5 GHz). In an older capture the Mac sends an ADDBA Request and the phone does not answer with an ADDBA Response, so the Mac
+sends single MPDUs; this has not been re-checked during a real transfer. Average RTT is about 143 ms with the Mac idle; an
+idle Mac is on channel 149 in only 5 of its 16 slots.
+
+One phone and one Mac only, so results depend on the Mac's AWDL schedule. The 2.4 GHz channel-6 path has not been
+re-measured after the 5 GHz defaults changed. The project goal is native AirDrop throughput; it is not reached yet.
+Measurements and tuning: [docs/SPEED.md](docs/SPEED.md). Open work is tracked in the
+[Speed — toward native AirDrop throughput](https://github.com/namvunhatle/metroid-airdrop/milestones) milestone.
+
 ## How it works
 
 ```
-Mac/iPhone AWDL  <-- 2.4 GHz ch 6 -->  WCN7750 firmware  <-- patched qca_cld3 driver -->  awdlmon0 (radiotap monitor)
-                                                                                           │
+Mac/iPhone AWDL  <-- 5 GHz ch 149, VHT80 (ch 6 fallback) -->  WCN7750 firmware  <-- patched qca_cld3 driver -->  awdlmon0
+                                                                                                                 │  (radiotap monitor)
                                                            owly (AWDL node, static aarch64) ── TAP awdl0 ── AirDrop (owly send/receive)
 ```
 
@@ -58,7 +81,8 @@ Mac/iPhone AWDL  <-- 2.4 GHz ch 6 -->  WCN7750 firmware  <-- patched qca_cld3 dr
    (0001 driver, 0002 monitor coexistence incl. the WCN7750 target-type fix, 0003 keeps the radio up with no station).
 2. `owly` (from [t4t5/omdrop-owl](https://github.com/t4t5/omdrop-owl), [seemoo-lab/owl](https://github.com/seemoo-lab/owl)
    lineage) injects/receives frames on `awdlmon0`, runs the AWDL state machine and exposes an IPv6 TAP `awdl0`.
-3. `userspace/airdrop-mode.sh` switches the phone between normal Wi-Fi and AirDrop mode.
+3. `userspace/airdrop-mode.sh` switches the phone between normal Wi-Fi and AirDrop mode. The app defaults to channel 149
+   (VHT80) and falls back to channel 6; the manual commands below stay on channel 6.
 
 Details and the debugging history: [docs/JOURNEY.md](docs/JOURNEY.md).
 
@@ -66,13 +90,13 @@ Details and the debugging history: [docs/JOURNEY.md](docs/JOURNEY.md).
 
 | Path | Content |
 |---|---|
-| `kernel/patches/` | driver patches 0001–0003 (GPL-2.0) |
+| `kernel/patches/` | driver patches 0001–0003 (3 files, GPL-2.0) |
 | `kernel/scripts/` | fetch source/toolchain, config, Kbuild generator, build, ABI verification |
 | `kernel/abi/` | data derived from the stock module (CRC table, struct sizes, kernel config). **No Nothing binaries are included.** |
-| `userspace/` | `airdrop-mode.sh`, owly patches, owly build script |
+| `userspace/` | `airdrop-mode.sh`, owly patches (`0007` plus 11 upstream patches, 0003–0006 and 0008–0014), owly build script |
 | `tools/` | `awdlsniff` (passive sniffer), `netblast` (UDP throughput), `gate0probe` |
 | `android/` | Android app (BLE wake beacon + root helper) |
-| `docs/` | building, technical journey |
+| `docs/` | building, speed measurements and tuning, technical journey |
 
 ## Build
 
@@ -115,7 +139,8 @@ repository has a signing keystore secret. A CI-signed APK replaces a locally sig
 
 - Loading a kernel module can crash the phone. An early build panicked the kernel (fixed); keep a way to reboot.
 - The module is built against one exact kernel; loading it on another build may fail or panic.
-- You are transmitting Apple-protocol frames on 2.4 GHz channel 6; use it on your own devices and respect local radio rules.
+- You are transmitting Apple-protocol frames on 5 GHz channel 149 (VHT80) by default, with channel 6 as fallback; use it on
+  your own devices and respect local radio rules.
 - Wi-Fi is off during AirDrop mode. The tools do not touch partitions, but rooting itself is your responsibility.
 
 ## Credits

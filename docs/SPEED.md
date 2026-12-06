@@ -51,18 +51,21 @@ it does not describe what firmware received. Firmware accepted the start (no fal
 
 - MCS 8/9 on the phone TX side are blocked.
 - 80 MHz applies to 5 GHz blocks only; channel 6 stays 20 MHz.
-- Phone to Mac is still far slower than Mac to phone: the phone sends one frame at a time (no A-MPDU, issue #10) and does not follow the AWDL schedule yet (#8).
+- Phone to Mac is still slower than Mac to phone: the phone sends one frame at a time (no A-MPDU, issue #10).
 
 ## AirDrop through the app
 
-Channel 149, VHT80, VHT MCS 7, Mac idle, about 50 MB file, both directions completed:
+Channel 149, VHT80, VHT MCS 7, Mac idle, one Phone (3) and one Mac, the same 45.8 MB file, three runs per direction.
+SHA-256 matched in all six transfers.
 
-| Direction | Before (20 MHz) | VHT80 |
+| Direction | Before | Current default (A-MSDU 2, TX window 4) |
 |---|---|---|
-| Mac to phone | ~500 KB/s | ~1.9-2.3 MB/s (50 MB in ~25 s) |
-| Phone to Mac | ~72 KB/s | ~265 KB/s, estimated from the interface byte counters |
+| Mac to phone | ~500 KB/s (20 MHz) | 2.81 MB/s average (2.5-3.0 MB/s between runs) |
+| Phone to Mac | ~264 KB/s (VHT80, old TX defaults) | 1.64 MB/s average (1.6-1.7 MB/s between runs) |
 
-`ra_mcs` stayed at 7 and `tx_drop` at 0 in both runs.
+Phone to Mac is about 58% of Mac to phone. `ra_mcs` stayed at 7 and `tx_drop` at 0 in every run. The runtime parameters
+are saturated at about 1.65 MB/s for Phone to Mac. In an older capture the Mac sends an ADDBA Request and the phone does
+not answer with an ADDBA Response, so the Mac sends single MPDUs; this has not been re-checked during a real transfer.
 
 ## AWDL schedule in owly (issues #8, #16)
 
@@ -106,4 +109,5 @@ Measured with UDP 1200 B on channel 149, VHT80, MCS 7, Mac idle:
 - `awdl_lat_dbg=1` then `awdl_lat_stats` show per-frame submit-to-completion latency, queue wait and frames in flight.
 - `/data/local/tmp/awdl-tune.conf` (lines `awdl_amsdu=2`) is applied by the app before AWDL starts; no file = driver defaults.
 
-Not yet measured: AirDrop through the app with these settings, TCP behaviour (cwnd, owly "radio full"), TX from the NDI data path (#10).
+AirDrop through the app with these defaults is 1.64 MB/s Phone to Mac (see "AirDrop through the app" above). Not yet
+measured: TCP behaviour (cwnd, owly "radio full"), TX from the NDI data path (#10).

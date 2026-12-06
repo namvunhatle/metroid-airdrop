@@ -145,12 +145,19 @@ repository has a signing keystore secret. A CI-signed APK replaces a locally sig
 
 ## Credits
 
-- [Th0rgal/qualcomm-airdrop](https://github.com/Th0rgal/qualcomm-airdrop) (MIT): the original Qualcomm AWDL driver patches, build scripts and userspace patches this project ports.
+- [Th0rgal/qualcomm-airdrop](https://github.com/Th0rgal/qualcomm-airdrop) (MIT, "Copyright (c) 2026 Thomas Marchand"): the original Qualcomm AWDL driver patches, build scripts and userspace patches this project ports.
 - [NothingOSS/android_kernel_msm-6.6_nothing_sm8735](https://github.com/NothingOSS/android_kernel_msm-6.6_nothing_sm8735): Nothing's kernel/WLAN source (branch `sm8735/b/mr`, commit `5f61614…`).
 - [t4t5/omdrop-owl](https://github.com/t4t5/omdrop-owl) and [seemoo-lab/owl](https://github.com/seemoo-lab/owl) (OWL, Open Wireless Link): AWDL/AirDrop userspace implementation.
 - The research behind OWL ("One Billion Apples' Secret Sauce", Stute et al.), which reverse-engineered AWDL.
 
 ## License
 
-MIT for our own code ([LICENSE](LICENSE)). Kernel patches are GPL-2.0-only ([kernel/LICENSE.md](kernel/LICENSE.md)).
-Upstream components keep their own licenses.
+- **MIT** for our own code: scripts, tools and `airdrop-mode.sh` ([LICENSE](LICENSE)).
+- **GPL-2.0-only** for the kernel patches, because they modify Qualcomm's GPL-2.0 WLAN driver
+  ([kernel/LICENSE.md](kernel/LICENSE.md)).
+- **GPL-3.0-only** for the owly patches, because they are derived from the GPL-3.0 OWL implementation
+  ([userspace/LICENSE.md](userspace/LICENSE.md)).
+- Upstream components (the Qualcomm driver, Nothing's kernel source, OWL) keep their own licenses.
+
+If you reuse or redistribute a patch, it stays under its own license: keep the corresponding license and
+copyright notice, and credit the upstream projects listed above.

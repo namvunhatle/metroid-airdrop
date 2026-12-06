@@ -13,12 +13,12 @@ Real devices, real transfers, a Nothing Phone (3) with no Apple hardware involve
 
 <p align="center">
   <img src="docs/images/iphone-to-phone.jpg" alt="An iPhone finds the Phone (3) in its AirDrop sheet; the phone shows 'iPhone wants to send' with Accept and Decline" width="62%">
-  <img src="docs/images/phone-share-sheet.jpg" alt="Phone (3) share sheet listing nearby MacBook Air and other devices" width="30%">
+  <img src="docs/images/phone-share-sheet.jpg" alt="Phone (3) share sheet showing the file as sent to the Mac" width="30%">
 </p>
 
 - **iPhone sees the phone** in its AirDrop sheet as `namvunhatle Phone (3)`, and the phone raises the incoming-file prompt
   ("iPhone wants to send ...", Accept / Decline). Wi-Fi is off, as expected in AirDrop mode.
-- **Phone → Mac:** the app's share sheet lists the nearby MacBook Air ("Very close").
+- **Phone → Mac:** the app's share sheet lists the nearby Macs ("Very close") and ends in "Sent ... · 1.1 MB" for the PNG sent to the Mac.
 
 <p align="center">
   <img src="docs/images/mac-sending.png" alt="macOS AirDrop window sending to the Phone (3)" width="46%">

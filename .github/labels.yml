@@ -1,0 +1,44 @@
+# Synced by .github/workflows/sync-labels.yml (EndBug/label-sync, delete-other-labels: false).
+# Descriptions of labels already in use are kept as they are.
+
+# type
+- name: bug
+  description: Something isn't working
+  color: d73a4a
+- name: enhancement
+  description: New feature or request
+  color: a2eeef
+- name: documentation
+  description: Improvements or additions to documentation
+  color: 0075ca
+- name: chore
+  description: Maintenance that is not a feature or a fix
+  color: fef2c0
+
+# area
+- name: "area:kernel"
+  description: Qualcomm WLAN driver, patches and ABI checks
+  color: 1d76db
+- name: "area:userspace"
+  description: owly, the AWDL/AirDrop userspace stack
+  color: 0e8a16
+- name: "area:android"
+  description: The Android app, UI and APK packaging
+  color: fbca04
+- name: "area:ci"
+  description: GitHub Actions, release pipeline and repo automation
+  color: c5def5
+
+# other
+- name: performance
+  description: Transfer speed
+  color: 0e8a16
+- name: good first issue
+  description: Good for newcomers
+  color: 7057ff
+- name: help wanted
+  description: Extra attention is needed
+  color: 008672
+- name: blocked
+  description: Waiting on something else before work can continue
+  color: b60205

@@ -5,6 +5,7 @@
 #
 #   mode.sh on                 Wi-Fi off, load AWDL module, awdl_enable=1, start owly standalone, start watchdog
 #   mode.sh off                always tries to restore: stop owly, stock driver, Wi-Fi back (as before)
+#   mode.sh watchdog-ensure    start the watchdog if the mode is on but the watchdog is missing
 #   mode.sh poll               machine readable snapshot (key=value + sections)
 #   mode.sh rx-start ask|auto  start `owly receive`
 #   mode.sh rx-stop
@@ -122,6 +123,24 @@ teardown_awdl() {
   awdl_loaded && echo 0 > $P/awdl_enable 2>/dev/null
 }
 
+# The watchdog has to outlive the app's su session: without setsid it stays in the
+# caller's session and dies when the app process is killed, leaving AWDL loaded and
+# Wi-Fi off. setsid gives it its own session; the pid file is written by the watchdog
+# itself so it records the real process (setsid may fork).
+start_watchdog() {
+  alive "$(pidf watchdog)" && return 0
+  wifi_state_saved || return 0            # mode is off, nothing to guard
+  rm -f $RUN/watchdog.pid
+  if command -v setsid >/dev/null 2>&1; then
+    nohup setsid sh $B/mode.sh watchdog >> $LOG 2>&1 < /dev/null &
+  else
+    nohup sh $B/mode.sh watchdog >> $LOG 2>&1 < /dev/null &
+  fi
+  i=0
+  while [ ! -s $RUN/watchdog.pid ] && [ $i -lt 30 ]; do sleep 0.1; i=$((i+1)); done
+  alive "$(pidf watchdog)"
+}
+
 cmd_on() {
   [ -f "$KO" ] && [ -x "$OWLY" ] || { say "ERR payload missing"; exit 2; }
   c=$(compat_check) || { say "ERR compat $c"; exit 5; }
@@ -139,10 +158,7 @@ cmd_on() {
   fi
   [ $rc -eq 0 ] || { say "ERR awdl start failed (rc=$rc)"; cmd_off quiet; exit $rc; }
   # watchdog: restores the stock driver and Wi-Fi if the app process disappears
-  if ! alive "$(pidf watchdog)"; then
-    nohup sh $B/mode.sh watchdog >> $LOG 2>&1 < /dev/null &
-    echo $! > $RUN/watchdog.pid
-  fi
+  start_watchdog || say "ERR watchdog did not start"
   say "on ok"
 }
 
@@ -165,13 +181,19 @@ cmd_off() {
 }
 
 cmd_watchdog() {
+  echo $$ > $RUN/watchdog.pid
   gone=0
   while true; do
     sleep 5
-    [ -f $RUN/wifi_was_on ] || exit 0           # mode already off
+    [ -f $RUN/wifi_was_on ] || { [ "$(pidf watchdog)" = "$$" ] && rm -f $RUN/watchdog.pid; exit 0; }  # mode already off
     if [ -n "$(pidof $PKG 2>/dev/null)" ]; then gone=0; else gone=$((gone+5)); fi
     if [ $gone -ge 30 ]; then say "watchdog: app gone, restoring"; sh $B/mode.sh off; exit 0; fi
   done
+}
+
+cmd_watchdog_ensure() {
+  wifi_state_saved || { echo "mode-off"; exit 0; }
+  if start_watchdog; then say "watchdog ok (pid $(pidf watchdog))"; else say "ERR watchdog did not start"; exit 1; fi
 }
 
 cmd_rx_start() {
@@ -229,10 +251,11 @@ case "$1" in
   on) cmd_on ;;
   off) cmd_off ;;
   watchdog) cmd_watchdog ;;
+  watchdog-ensure) cmd_watchdog_ensure ;;
   poll) cmd_poll ;;
   rx-start) cmd_rx_start "$2" ;;
   rx-stop) cmd_rx_stop ;;
   rx-answer) cmd_rx_answer "$2" ;;
   owly) shift; exec "$OWLY" "$@" ;;
-  *) echo "usage: $0 on|off|poll|rx-start|rx-stop|rx-answer|owly"; exit 1 ;;
+  *) echo "usage: $0 on|off|watchdog-ensure|poll|rx-start|rx-stop|rx-answer|owly"; exit 1 ;;
 esac

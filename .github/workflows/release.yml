@@ -1,7 +1,9 @@
 name: release
 
 # Push a tag like v0.1.0 to publish a GitHub Release. Everything is built in THIS run, so the standalone .ko
-# and the .ko packed inside the APK are the same file (checked by sha256 before publishing).
+# and the .ko packed inside the APK are the same file (checked by sha256 before publishing). The APK is then
+# re-signed with the repository's fixed release keystore (tools/release-sign-apk.sh); a tag without those secrets
+# fails instead of publishing a debug-signed APK. Updates then install over the previous version.
 on:
   push:
     tags: ["v*"]
@@ -31,6 +33,46 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      # Every release is signed with the same keystore, so a new version installs over the old one and keeps its
+      # data and root grant. A tag never publishes a debug-signed APK: missing secrets fail the job before anything
+      # is uploaded. A workflow_dispatch run is a dry run (nothing published), so missing secrets are only a warning.
+      - name: Check release signing secrets
+        id: signing
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          missing=""
+          [ -n "$KS_B64" ] || missing="$missing ANDROID_KEYSTORE_BASE64"
+          [ -n "$KS_PASS" ] || missing="$missing ANDROID_KEYSTORE_PASSWORD"
+          [ -n "$KEY_ALIAS" ] || missing="$missing ANDROID_KEY_ALIAS"
+          [ -n "$KEY_PASS" ] || missing="$missing ANDROID_KEY_PASSWORD"
+          if [ -z "$missing" ]; then
+            echo "sign=true" >> "$GITHUB_OUTPUT"
+          else
+            case "$GITHUB_REF" in
+              refs/tags/v*)
+                echo "::error::release signing secrets are missing:$missing. Refusing to publish an APK signed with the debug key."
+                exit 1 ;;
+              *)
+                echo "::warning::release signing secrets are missing:$missing. Dry run: the APK stays debug-signed and nothing is published."
+                echo "sign=false" >> "$GITHUB_OUTPUT" ;;
+            esac
+          fi
+      - name: Sign the APK with the release keystore
+        if: steps.signing.outputs.sign == 'true'
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          tools/release-sign-apk.sh dist/metroid-airdrop.apk dist/metroid-airdrop.apk.signed
+          mv dist/metroid-airdrop.apk.signed dist/metroid-airdrop.apk
+          # the checksum shipped next to the APK must describe the signed file
+          (cd dist && sha256sum metroid-airdrop.apk > metroid-airdrop.apk.sha256)
       - name: Verify one .ko, collect files
         run: |
           cp userspace/airdrop-mode.sh dist/

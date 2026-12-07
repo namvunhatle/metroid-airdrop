@@ -7,6 +7,110 @@ WCN7851) to the Nothing Phone (3): patched Qualcomm WLAN driver + a userspace AW
 > **Experimental. Needs a rooted phone. Only matches OS build `C5.0-260924` (kernel `6.6.127-android15-8`).**
 > After an OTA the module must be rebuilt. Not affiliated with Apple, Nothing or Qualcomm.
 
+## What you need
+
+- A **Nothing Phone (3)** on a [supported firmware](#supported-firmware), with root (KernelSU, KernelSU Next,
+  SukiSU Ultra or APatch).
+- A **Mac, iPhone or iPad** to exchange files with. On a Mac, AirDrop must be set to receive from **Everyone**.
+- An APK from [Releases](../../releases) or from the artifacts of the latest `android` run in Actions.
+
+<!-- TODO(#3): add app screenshots (status bar in demo mode, no personal data), an in-app log export for bug reports,
+     and "Unsupported firmware" / "Question" issue templates. -->
+
+## Install in 3 steps
+
+1. Download `metroid-airdrop.apk` and install it: `adb install metroid-airdrop.apk`, or open the file on the phone.
+   The APK embeds the same `.ko` and owly as the standalone release.
+   Releases are signed with one fixed key, so every update installs **over** the previous version: no uninstall, no
+   lost root grant, app data kept.
+2. Open the app, allow root when your root manager asks, and allow the Bluetooth / nearby-devices permission.
+3. Turn **AirDrop** on, then on the Mac open **Finder → AirDrop**, set **Allow me to be discovered by** to
+   **Everyone**, and drag a file onto the phone. To send from the phone, use Android's share sheet and pick
+   **Send with AirDrop**. Received files are saved in `Download/AirDrop`.
+
+Wi-Fi switches off while AirDrop is on and comes back when it is off. See [FAQ](#faq) for why.
+
+### Release signing (maintainer)
+
+Release APKs are re-signed with one fixed keystore that lives outside the repository. `release.yml` signs the APK
+after the build and **fails a `v*` tag** when any of the four secrets below is missing, so a debug-signed APK is never
+published; a `workflow_dispatch` run only warns, because it publishes nothing.
+
+1. Create the keystore once and back it up somewhere safe (losing it means every user has to uninstall, which also
+   loses the app's data and their root grant):
+
+   ```bash
+   keytool -genkeypair -keystore release.keystore -alias release -keyalg RSA -keysize 4096 -validity 10000 \
+     -storetype PKCS12 -dname "CN=metroid-airdrop"
+   ```
+
+2. Store it and its passwords as repository secrets:
+
+   ```bash
+   base64 -i release.keystore | pbcopy     # macOS; then paste into ANDROID_KEYSTORE_BASE64
+   gh secret set ANDROID_KEYSTORE_BASE64
+   gh secret set ANDROID_KEYSTORE_PASSWORD
+   gh secret set ANDROID_KEY_ALIAS         # release
+   gh secret set ANDROID_KEY_PASSWORD
+   ```
+
+3. The signing step runs `tools/release-sign-apk.sh <in.apk> <out.apk>`; it needs `apksigner` from the Android SDK
+   (`ANDROID_HOME`) and deletes the decoded keystore on every exit path.
+
+## Supported firmware
+
+The app is gated on the kernel release string and on the hashes of the stock WLAN modules. The source of truth is
+[`kernel/abi/supported.json`](kernel/abi/supported.json), which both the app and the ABI check read:
+
+| OS build | `uname -r` | Build fingerprint |
+|---|---|---|
+| C5.0-260924 | `6.6.127-android15-8-gf0987337fa35-ab15756704-4k` | `Nothing/Metroid/Metroid:17/CQ2A.260522.002-CP2A.260605.016/2609242115:user/release-keys` |
+
+Check yours with `adb shell uname -r` and `adb shell getprop ro.build.fingerprint`. On any other kernel or stock
+module the app shows "AirDrop can't be turned on" and leaves Wi-Fi alone: a module built for a different kernel can
+crash the phone. After an OTA, rebuild the module for the new firmware (see [Build](#build)).
+
+## Get updates (Obtainium)
+
+[Obtainium](https://github.com/ImranR98/Obtainium) installs new versions straight from GitHub Releases.
+
+1. Install Obtainium, tap **Add App**, and paste `https://github.com/namvunhatle/metroid-airdrop`.
+2. Every release publishes the APK under the stable name `metroid-airdrop.apk`, so Obtainium finds each version.
+3. Updates install over the existing app because every release keeps the same signing key.
+
+IzzyOnDroid is not set up yet.
+
+## FAQ
+
+**Does Wi-Fi stop working while AirDrop is on?**
+Yes. The WCN7750 cannot run Wi-Fi and AWDL at the same time (no dual-band simultaneous operation), so AirDrop mode is
+exclusive: Wi-Fi is switched off when you turn AirDrop on and comes back when you turn it off (or when the idle
+timeout fires).
+
+**Why does the phone need Bluetooth?**
+For phone → Mac/iPhone the app broadcasts Apple's AirDrop BLE advertisement (company `0x004C`) so the other device
+wakes its AWDL radio and shows the phone. Receiving a transfer a Mac starts does not need the beacon, but the app asks
+for the permission because sending does.
+
+**Why does it need root?**
+AirDrop mode loads a patched kernel module (`insmod`) and puts the WLAN driver in monitor mode; the app runs those
+commands through `su`. Nothing is written to a partition: the module lives in RAM and is gone after a reboot.
+
+**What happens after an OTA?**
+The app checks `uname -r` and the hashes of the stock `qca_cld3_wcn7750.ko` and `cfg80211.ko` before enabling
+anything, and refuses on any other build. Rebuild the module for the new firmware before using AirDrop again; the
+patches may need adjusting.
+
+**Why doesn't my Mac see the phone?**
+AirDrop mode must be on, and on the Mac open **Finder → AirDrop** and set **Allow me to be discovered by** to
+**Everyone**: with "Contacts Only" or "No One" the phone is hidden. Keep the Mac awake and both devices close.
+
+**Does AirDrop mode survive a reboot?**
+No. The module is loaded into RAM, so turn AirDrop on again after every reboot.
+
+**How fast is it?**
+About 2.8 MB/s Mac → phone and 1.6 MB/s phone → Mac in the current tests; details and limits in [Speed](#speed).
+
 ## AirDrop works
 
 Real devices, real transfers, a Nothing Phone (3) with no Apple hardware involved. Screenshots from a test on 2026-12-06.
@@ -69,43 +173,17 @@ re-measured after the 5 GHz defaults changed. The project goal is native AirDrop
 Measurements and tuning: [docs/SPEED.md](docs/SPEED.md). Open work is tracked in the
 [Speed — toward native AirDrop throughput](https://github.com/namvunhatle/metroid-airdrop/milestones) milestone.
 
-## How it works
+## Safety
 
-```
-Mac/iPhone AWDL  <-- 5 GHz ch 149, VHT80 (ch 6 fallback) -->  WCN7750 firmware  <-- patched qca_cld3 driver -->  awdlmon0
-                                                                                                                 │  (radiotap monitor)
-                                                           owly (AWDL node, static aarch64) ── TAP awdl0 ── AirDrop (owly send/receive)
-```
+- Loading a kernel module can crash the phone. An early build panicked the kernel (fixed); keep a way to reboot.
+- The module is built against one exact kernel; loading it on another build may fail or panic.
+- You are transmitting Apple-protocol frames on 5 GHz channel 149 (VHT80) by default, with channel 6 as fallback; use it on
+  your own devices and respect local radio rules.
+- Wi-Fi is off during AirDrop mode. The tools do not touch partitions, but rooting itself is your responsibility.
 
-1. `kernel/patches/` add a concurrent AWDL monitor interface (`awdlmon0`) and firmware RX filters to the WLAN driver
-   (0001 driver, 0002 monitor coexistence incl. the WCN7750 target-type fix, 0003 keeps the radio up with no station).
-2. `owly` (from [t4t5/omdrop-owl](https://github.com/t4t5/omdrop-owl), [seemoo-lab/owl](https://github.com/seemoo-lab/owl)
-   lineage) injects/receives frames on `awdlmon0`, runs the AWDL state machine and exposes an IPv6 TAP `awdl0`.
-3. `userspace/airdrop-mode.sh` switches the phone between normal Wi-Fi and AirDrop mode. The app defaults to channel 149
-   (VHT80) and falls back to channel 6; the manual commands below stay on channel 6.
+## Run it from the command line (advanced)
 
-Details and the debugging history: [docs/JOURNEY.md](docs/JOURNEY.md).
-
-## Layout
-
-| Path | Content |
-|---|---|
-| `kernel/patches/` | driver patches 0001–0003 (3 files, GPL-2.0) |
-| `kernel/scripts/` | fetch source/toolchain, config, Kbuild generator, build, ABI verification |
-| `kernel/abi/` | data derived from the stock module (CRC table, struct sizes, kernel config). **No Nothing binaries are included.** |
-| `userspace/` | `airdrop-mode.sh`, owly patches (`0007` plus 11 upstream patches, 0003–0006 and 0008–0014), owly build script |
-| `tools/` | `awdlsniff` (passive sniffer), `netblast` (UDP throughput), `gate0probe` |
-| `android/` | Android app (BLE wake beacon + root helper) |
-| `docs/` | building, speed measurements and tuning, technical journey |
-
-## Build
-
-See [docs/BUILDING.md](docs/BUILDING.md). CI (`kernel.yml`) builds the module on `ubuntu-latest` and fails if the ABI
-deviates from `kernel/abi/`; `userspace.yml` builds owly and the tools; pushing a `v*` tag publishes a release.
-
-## Install and use (root required)
-
-The module is loaded into RAM only; nothing is written to a partition.
+The app runs the same steps. The module is loaded into RAM only; nothing is written to a partition.
 
 ```bash
 adb push qca_cld3_wcn7750-awdl.ko /data/local/tmp/qca_cld3_wcn7750-wlan-awdl-v3.ko
@@ -122,26 +200,42 @@ adb shell su -c '/data/local/tmp/airdrop-mode off'     # stock driver back, Wi-F
 
 Recovery: `airdrop-mode off`, or simply reboot.
 
-## Install the APK (experimental)
+## How it works
 
-Download `metroid-airdrop.apk` from a [Release](../../releases) (or from the artifacts of the latest `android` run in
-Actions), then:
-
-```bash
-adb install metroid-airdrop.apk
+```
+Mac/iPhone AWDL  <-- 5 GHz ch 149, VHT80 (ch 6 fallback) -->  WCN7750 firmware  <-- patched qca_cld3 driver -->  awdlmon0
+                                                                                                                 │  (radiotap monitor)
+                                                           owly (AWDL node, static aarch64) ── TAP awdl0 ── AirDrop (owly send/receive)
 ```
 
-The app needs root (it loads the module and starts owly through `su`) and asks for Bluetooth / Nearby-devices
-permission for the BLE wake beacon. The APK embeds the same `.ko` and owly as the Release. Debug-signed unless the
-repository has a signing keystore secret. A CI-signed APK replaces a locally signed one only after uninstalling it, so grant root to the app again after that.
+1. `kernel/patches/` add a concurrent AWDL monitor interface (`awdlmon0`) and firmware RX filters to the WLAN driver
+   (0001 driver, 0002 monitor coexistence incl. the WCN7750 target-type fix, 0003 keeps the radio up with no station).
+2. `owly` (from [t4t5/omdrop-owl](https://github.com/t4t5/omdrop-owl), [seemoo-lab/owl](https://github.com/seemoo-lab/owl)
+   lineage) injects/receives frames on `awdlmon0`, runs the AWDL state machine and exposes an IPv6 TAP `awdl0`.
+3. `userspace/airdrop-mode.sh` switches the phone between normal Wi-Fi and AirDrop mode. The app defaults to channel 149
+   (VHT80) and falls back to channel 6; the manual commands above stay on channel 6.
 
-## Safety
+Details and the debugging history: [docs/JOURNEY.md](docs/JOURNEY.md).
 
-- Loading a kernel module can crash the phone. An early build panicked the kernel (fixed); keep a way to reboot.
-- The module is built against one exact kernel; loading it on another build may fail or panic.
-- You are transmitting Apple-protocol frames on 5 GHz channel 149 (VHT80) by default, with channel 6 as fallback; use it on
-  your own devices and respect local radio rules.
-- Wi-Fi is off during AirDrop mode. The tools do not touch partitions, but rooting itself is your responsibility.
+## Build
+
+See [docs/BUILDING.md](docs/BUILDING.md). CI (`kernel.yml`) builds the module on `ubuntu-latest` and fails if the ABI
+deviates from `kernel/abi/`; `userspace.yml` builds owly and the tools; pushing a `v*` tag publishes a release
+(`release.yml` re-signs the APK with the release keystore before publishing). An APK you build yourself is
+debug-signed and does not install over a release: uninstall the release first, which also clears the app's data and
+its root grant.
+
+## Layout
+
+| Path | Content |
+|---|---|
+| `kernel/patches/` | driver patches 0001–0003 (3 files, GPL-2.0) |
+| `kernel/scripts/` | fetch source/toolchain, config, Kbuild generator, build, ABI verification |
+| `kernel/abi/` | data derived from the stock module (CRC table, struct sizes, kernel config, supported firmware). **No Nothing binaries are included.** |
+| `userspace/` | `airdrop-mode.sh`, owly patches (`0007` plus 11 upstream patches, 0003–0006 and 0008–0014), owly build script |
+| `tools/` | `awdlsniff` (passive sniffer), `netblast` (UDP throughput), `gate0probe`, `release-sign-apk.sh` |
+| `android/` | Android app (BLE wake beacon + root helper) |
+| `docs/` | building, speed measurements and tuning, technical journey |
 
 ## Credits
 

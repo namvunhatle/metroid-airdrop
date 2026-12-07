@@ -221,33 +221,22 @@ object Engine {
         }
         val sup = withContext(Dispatchers.IO) { runCatching { app.assets.open("supported.json").use { String(it.readBytes()) } }.getOrNull() }
         val ownVm = withContext(Dispatchers.IO) { assetVermagic() }
-        if (sup == null || ownVm == null) {
+        val supported = sup?.let { CompatRules.parseSupported(it) }
+        if (supported == null || ownVm == null) {
             val m = "This APK is missing supported.json or the module's vermagic, so the phone cannot be verified. Use the APK from the CI workflow."
             _state.update { it.copy(rootState = true, compat = Compat(true, false, kernel, ownVm.orEmpty(), m)) }
             return
         }
-        val wlan = "/vendor_dlkm/lib/modules/qca_cld3_wcn7750.ko"
-        val cfg = "/vendor_dlkm/lib/modules/cfg80211.ko"
+        val wlan = "/vendor_dlkm/lib/modules/${CompatRules.WLAN_MODULE}"
+        val cfg = "/vendor_dlkm/lib/modules/${CompatRules.CFG_MODULE}"
         val probe = Root.run(
             "sha256sum $wlan $cfg 2>/dev/null; echo \"VM=\$(grep -a -o 'vermagic=[^[:cntrl:]]*' $wlan | head -1)\"", 30_000
         )
-        val sums = probe.text.lines().mapNotNull { l -> l.trim().split(Regex("\\s+")).takeIf { it.size == 2 && it[0].length == 64 }?.let { it[1] to it[0] } }.toMap()
+        val sums = CompatRules.parseShaSums(probe.text)
         val stockVm = probe.text.lines().firstOrNull { it.startsWith("VM=") }?.removePrefix("VM=")?.removePrefix("vermagic=").orEmpty()
-        fun want(name: String) = Regex("\"" + Regex.escape(name) + "\"\\s*:\\s*\"([0-9a-f]+)\"").find(sup)?.groupValues?.get(1)
-        val failure: String? = when {
-            !sup.contains("\"$kernel\"") ->
-                "Kernel check failed: the phone runs $kernel, which this build was not verified against."
-            sums[wlan] == null || sums[wlan] != want("qca_cld3_wcn7750.ko") ->
-                "Stock wlan module check failed: /vendor_dlkm qca_cld3_wcn7750.ko differs from the one this build was verified against."
-            sums[cfg] == null || sums[cfg] != want("cfg80211.ko") ->
-                "cfg80211 check failed: /vendor_dlkm cfg80211.ko differs from the one this build was verified against."
-            stockVm.isEmpty() || stockVm != ownVm ->
-                "Vermagic check failed: the AWDL module ($ownVm) does not match the stock wlan module ($stockVm)."
-            else -> null
-        }
-        val msg = failure?.let { "$it Rebuild the module for this firmware (see README). AirDrop mode is disabled to avoid a crash." }.orEmpty()
-        _state.update { it.copy(rootState = true, compat = Compat(true, failure == null, kernel, ownVm, msg)) }
-        log("kernel $kernel -> ${failure ?: "compatible (stock wlan + cfg80211 hashes and vermagic match)"}")
+        val verdict = CompatRules.evaluate(kernel, supported, sums, stockVm, ownVm)
+        _state.update { it.copy(rootState = true, compat = Compat(true, verdict.ok, kernel, ownVm, verdict.message)) }
+        log("kernel $kernel -> ${if (verdict.ok) "compatible (stock wlan + cfg80211 hashes and vermagic match)" else verdict.reason}")
     }
 
     private suspend fun installPayload(): Boolean {
@@ -364,7 +353,7 @@ object Engine {
     suspend fun syncFromDevice() {
         val p = pollRaw()
         if (p == null) { _state.update { it.copy(polled = true) }; return }
-        val on = p.kv["awdl_enable"] == "1" && p.kv["owly"] == "1"
+        val on = PollRules.stateOf(p.kv["awdl_enable"], p.kv["owly"]) == PollState.ON
         _state.update { it.copy(rootState = true, modeOn = on, polled = true) }
         if (on) { touch(); ModeService.start(app); startPolling() }
         applyPoll(p)

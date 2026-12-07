@@ -83,6 +83,7 @@ object Engine {
     val state: StateFlow<UiState> = _state.asStateFlow()
     private var pollJob: Job? = null
     private var sendJob: Job? = null
+    @Volatile private var restoringHalf = false
     @Volatile private var sendProc: Process? = null
     private var answeredKey: String? = null
     private var notifiedKey: String? = null
@@ -292,6 +293,7 @@ object Engine {
         scope.launch {
             opLock.withLock {
                 if (_state.value.modeOn || _state.value.busy != null) return@withLock
+                restoringHalf = false
                 touch()
                 _state.update { it.copy(busy = "Turning AirDrop on…", error = null, startedByShare = fromShare) }
                 var ok = false
@@ -349,6 +351,7 @@ object Engine {
                     }
                 } finally {
                     pollJob?.cancel(); pollJob = null
+                    restoringHalf = false
                     ModeService.stop(app)
                     seen.clear()
                     _state.update { it.copy(busy = null, modeOn = false, startedByShare = false, awdlPeerCount = 0, incoming = null, rxProgress = null, nearby = emptyList(), scannedOnce = false, send = SendUi(), idleLeftS = 0) }
@@ -364,10 +367,50 @@ object Engine {
     suspend fun syncFromDevice() {
         val p = pollRaw()
         if (p == null) { _state.update { it.copy(polled = true) }; return }
-        val on = p.kv["awdl_enable"] == "1" && p.kv["owly"] == "1"
+        val awdl = p.kv["awdl_enable"] == "1"
+        val owly = p.kv["owly"] == "1"
+        if (awdl && !owly) {
+            // A previous run died mid-mode: the driver is still loaded but owly is gone. Restore
+            // the stock driver and Wi-Fi before showing anything; never report Off while AWDL is up.
+            _state.update { it.copy(rootState = true, polled = true) }
+            // Do not fight a turn-on that is still bringing owly up.
+            if (_state.value.busy == null) restoreHalfOn() else applyPoll(p)
+            return
+        }
+        val on = awdl && owly
         _state.update { it.copy(rootState = true, modeOn = on, polled = true) }
-        if (on) { touch(); ModeService.start(app); startPolling() }
+        if (on) {
+            touch(); ModeService.start(app); startPolling()
+            ensureWatchdog()
+        }
         applyPoll(p)
+    }
+
+    /** The driver is loaded but the mode is not healthy. Put the stock driver and Wi-Fi back. */
+    private suspend fun restoreHalfOn() {
+        if (restoringHalf) return
+        restoringHalf = true
+        try {
+            log("AWDL is loaded but owly is not running; restoring the stock driver")
+            _state.update { it.copy(rootState = true, polled = true, busy = "Restoring the original driver and Wi-Fi…") }
+            val r = script("off", 120_000)
+            log("half-on restore rc=${r.code}")
+            _state.update {
+                it.copy(
+                    busy = null, modeOn = false,
+                    error = if (r.ok) null else "AirDrop mode was left half on and the stock driver could not be restored (code ${r.code}). Reboot the phone to restore Wi-Fi.",
+                )
+            }
+            pollRaw()?.let { applyPoll(it) }
+        } finally {
+            restoringHalf = false
+        }
+    }
+
+    /** Make sure the root watchdog exists whenever the mode is on (it may have been killed). */
+    private suspend fun ensureWatchdog() {
+        val r = script("watchdog-ensure", 20_000)
+        if (!r.ok) log("watchdog-ensure rc=${r.code} ${r.text.trim().take(120)}")
     }
 
     /** Last-resort restore, used from the crash handler (blocking). */
@@ -445,12 +488,24 @@ object Engine {
 
     private suspend fun poll() {
         val p = pollRaw() ?: return
-        // mode vanished underneath us (watchdog / manual rmmod)
-        if (_state.value.modeOn && _state.value.busy == null && p.kv["awdl_enable"] != "1") {
-            log("AWDL went away; resetting")
-            _state.update { it.copy(modeOn = false, error = "AirDrop mode stopped unexpectedly. The original driver was restored.") }
-            ModeService.stop(app); pollJob?.cancel(); pollJob = null
-            return
+        val s = _state.value
+        if (s.modeOn && s.busy == null) {
+            // mode vanished underneath us (watchdog / manual rmmod)
+            if (p.kv["awdl_enable"] != "1") {
+                log("AWDL went away; resetting")
+                _state.update { it.copy(modeOn = false, error = "AirDrop mode stopped unexpectedly. The original driver was restored.") }
+                ModeService.stop(app); pollJob?.cancel(); pollJob = null
+                return
+            }
+            // driver still up but owly died: restore instead of pretending the mode is off
+            if (p.kv["owly"] != "1") {
+                if (!restoringHalf) {
+                    restoringHalf = true
+                    log("owly stopped while AWDL is on; restoring the stock driver")
+                    turnOff("AirDrop stopped unexpectedly. The original driver and Wi-Fi are back.")
+                }
+                return
+            }
         }
         applyPoll(p)
         val files = listReceived()

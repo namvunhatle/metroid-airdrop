@@ -2,6 +2,7 @@ package com.namvunhatle.metroidairdrop
 
 import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import android.provider.DocumentsContract
@@ -24,6 +25,13 @@ import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private var openFolderRequested by mutableStateOf(false)
+    private var permsDirty by mutableIntStateOf(0)
+
+    override fun onResume() {
+        super.onResume()
+        // permission grants happen in the system dialog or in App settings; read them again on return
+        permsDirty++
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -49,13 +57,42 @@ class MainActivity : ComponentActivity() {
     private fun Root() {
         val s by Engine.state.collectAsStateWithLifecycle()
         val t = UI.t
+        val prefs = remember { getSharedPreferences("metroid", MODE_PRIVATE) }
+        var onboarded by remember { mutableStateOf(prefs.getBoolean("onboarded", false)) }
         var pickFor by remember { mutableStateOf<Peer?>(null) }
         var confirmWifi by remember { mutableStateOf(false) }
 
-        val perms = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { }
-        LaunchedEffect(Unit) {
-            perms.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS, Manifest.permission.BLUETOOTH_ADVERTISE, Manifest.permission.BLUETOOTH_CONNECT))
+        val perms = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { permsDirty++ }
+        LaunchedEffect(onboarded) {
+            if (onboarded) perms.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS, Manifest.permission.BLUETOOTH_ADVERTISE, Manifest.permission.BLUETOOTH_CONNECT))
         }
+
+        if (!onboarded) {
+            val granted = remember(permsDirty) {
+                checkSelfPermission(Manifest.permission.BLUETOOTH_ADVERTISE) == PackageManager.PERMISSION_GRANTED &&
+                    checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+            }
+            val notifGranted = remember(permsDirty) {
+                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+            }
+            Box(Modifier.fillMaxSize().background(t.background).systemBarsPadding()) {
+                OnboardingScreen(
+                    s = s,
+                    bluetoothGranted = granted,
+                    notificationsGranted = notifGranted,
+                    onCheckAgain = { Engine.recheck() },
+                    onRequestPermissions = {
+                        perms.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS, Manifest.permission.BLUETOOTH_ADVERTISE, Manifest.permission.BLUETOOTH_CONNECT))
+                    },
+                    onContinue = {
+                        prefs.edit().putBoolean("onboarded", true).apply()
+                        onboarded = true
+                    },
+                )
+            }
+            return
+        }
+
         LaunchedEffect(openFolderRequested) { if (openFolderRequested) { openFolder(); openFolderRequested = false } }
 
         val chooser = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->

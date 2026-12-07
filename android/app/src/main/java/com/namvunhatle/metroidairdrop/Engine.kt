@@ -232,7 +232,7 @@ object Engine {
         val probe = Root.run(
             "sha256sum $wlan $cfg 2>/dev/null; echo \"VM=\$(grep -a -o 'vermagic=[^[:cntrl:]]*' $wlan | head -1)\"", 30_000
         )
-        val sums = probe.text.lines().mapNotNull { l -> l.trim().split(Regex("\\s+")).takeIf { it.size == 2 && it[0].length == 64 }?.let { it[1] to it[0] } }.toMap()
+        val sums = CompatRules.parseShaSums(probe.text)
         val stockVm = probe.text.lines().firstOrNull { it.startsWith("VM=") }?.removePrefix("VM=")?.removePrefix("vermagic=").orEmpty()
         val verdict = CompatRules.evaluate(kernel, supported, sums, stockVm, ownVm)
         _state.update { it.copy(rootState = true, compat = Compat(true, verdict.ok, kernel, ownVm, verdict.message)) }

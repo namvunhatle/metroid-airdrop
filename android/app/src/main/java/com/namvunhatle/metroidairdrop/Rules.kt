@@ -53,6 +53,24 @@ object CompatRules {
     }
 
     /**
+     * Parses `sha256sum` output into a map keyed by file name.
+     *
+     * `sha256sum` prints back the path it was given, but the rules look modules up by file name
+     * ([WLAN_MODULE]/[CFG_MODULE]), so the key has to be the basename. Lines that are not a
+     * checksum — the `VM=...` probe, sha256sum's own errors ("No such file or directory"), short
+     * or malformed columns — are skipped. Accepts the `*` binary-mode marker sha256sum may print.
+     */
+    fun parseShaSums(output: String): Map<String, String> =
+        output.lines().mapNotNull { line ->
+            val cols = line.trim().split(Regex("\\s+"))
+            if (cols.size < 2) return@mapNotNull null
+            val digest = cols[0]
+            if (digest.length != 64 || !digest.all { it.isDigit() || it in 'a'..'f' || it in 'A'..'F' }) return@mapNotNull null
+            val name = cols[1].removePrefix("*").substringAfterLast('/')
+            if (name.isEmpty()) null else name to digest.lowercase()
+        }.toMap()
+
+    /**
      * Mirrors the gate in mode.sh: kernel build, stock module hashes, and vermagic all have to
      * match what this APK was verified against.
      */

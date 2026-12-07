@@ -137,6 +137,77 @@ class CompatRulesTest {
         assertTrue(parsed.kernels.isNotEmpty())
         assertEquals(2, parsed.stockModules.size)
     }
+
+    // ---------------------------------------------------------------- sha256sum parsing
+
+    private val wlanHash = "114c6207acf7ac045a04fba44da0be0f81ae19fc82bb44721c8d5ef103870c54"
+    private val cfgHash = "018bf0717287dc04971546935a41afd49112b39abd5abd37b438831008511304"
+
+    /** Same shape as Engine.checkCompat's probe: absolute paths plus the VM= line. */
+    private val shaOutput = """
+        $wlanHash  /vendor_dlkm/lib/modules/${CompatRules.WLAN_MODULE}
+        $cfgHash  /vendor_dlkm/lib/modules/${CompatRules.CFG_MODULE}
+        VM=vermagic=6.6.127 SMP preempt mod_unload aarch64
+    """.trimIndent()
+
+    private val realSupported = supported.copy(
+        stockModules = mapOf(CompatRules.WLAN_MODULE to wlanHash, CompatRules.CFG_MODULE to cfgHash),
+    )
+    private val vermagic = "6.6.127 SMP preempt mod_unload aarch64"
+
+    @Test
+    fun `parseShaSums keys by basename and ignores the vermagic probe`() {
+        val sums = CompatRules.parseShaSums(shaOutput)
+        assertEquals(2, sums.size)
+        assertEquals(wlanHash, sums[CompatRules.WLAN_MODULE])
+        assertEquals(cfgHash, sums[CompatRules.CFG_MODULE])
+    }
+
+    @Test
+    fun `regression full sha256sum output passes evaluate`() {
+        // The old caller keyed this map by full path, so evaluate always failed. End to end here.
+        val v = CompatRules.evaluate(
+            "6.6.127-android15-test", realSupported,
+            CompatRules.parseShaSums(shaOutput),
+            stockVermagic = vermagic, moduleVermagic = vermagic,
+        )
+        assertTrue(v.reason, v.ok)
+    }
+
+    @Test
+    fun `regression missing module fails with that module's message`() {
+        val withoutCfg = shaOutput.lines().filterNot { it.contains(CompatRules.CFG_MODULE) }.joinToString("\n")
+        val cfgMissing = CompatRules.evaluate(
+            "6.6.127-android15-test", realSupported,
+            CompatRules.parseShaSums(withoutCfg),
+            stockVermagic = vermagic, moduleVermagic = vermagic,
+        )
+        assertFalse(cfgMissing.ok)
+        assertTrue(cfgMissing.reason.startsWith("cfg80211 check failed:"))
+
+        val withoutWlan = shaOutput.lines().filterNot { it.contains(CompatRules.WLAN_MODULE) }.joinToString("\n")
+        val wlanMissing = CompatRules.evaluate(
+            "6.6.127-android15-test", realSupported,
+            CompatRules.parseShaSums(withoutWlan),
+            stockVermagic = vermagic, moduleVermagic = vermagic,
+        )
+        assertFalse(wlanMissing.ok)
+        assertTrue(wlanMissing.reason.startsWith("Stock wlan module check failed:"))
+    }
+
+    @Test
+    fun `parseShaSums skips error lines malformed digests and empty basenames`() {
+        val output = """
+            VM=vermagic=6.6.127 SMP preempt mod_unload aarch64
+            sha256sum: /vendor_dlkm/lib/modules/${CompatRules.WLAN_MODULE}: No such file or directory
+            0123456789abcdef  /vendor_dlkm/lib/modules/not-a-digest.ko
+            $wlanHash  /vendor_dlkm/lib/modules/${CompatRules.WLAN_MODULE}
+            strayline
+            ${"0".repeat(64)}  /vendor_dlkm/lib/modules/
+        """.trimIndent()
+        val sums = CompatRules.parseShaSums(output)
+        assertEquals(mapOf(CompatRules.WLAN_MODULE to wlanHash), sums)
+    }
 }
 
 class PollRulesTest {

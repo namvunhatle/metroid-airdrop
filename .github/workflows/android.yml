@@ -106,6 +106,12 @@ jobs:
             echo "No keystore secret; the APK will be signed with the debug key."
           fi
 
+      # JVM tests only (compat parsing/gate, poll state, onboarding gate). No device, no payload.
+      # AGP 9 only creates the debug variant's unit-test task here (there is no testReleaseUnitTest).
+      - name: Unit tests
+        working-directory: android
+        run: ./gradlew --no-daemon :app:testDebugUnitTest
+
       - name: Build APK
         working-directory: android
         env:

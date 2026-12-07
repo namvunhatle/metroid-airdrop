@@ -36,6 +36,10 @@ Release APKs are re-signed with one fixed keystore that lives outside the reposi
 after the build and **fails a `v*` tag** when any of the four secrets below is missing, so a debug-signed APK is never
 published; a `workflow_dispatch` run only warns, because it publishes nothing.
 
+The current release key is the maintainer's existing local signing key (alias `androiddebugkey`, certificate SHA-256
+`69084c65891fa56a1845096bf1259d14a65d21c38956b4b9a84f8e5a9e01fea3`), kept so that installs already signed with it update
+in place. That keystore is backed up outside the repository; the steps below are for a fork that wants its own key.
+
 1. Create the keystore once and back it up somewhere safe (losing it means every user has to uninstall, which also
    loses the app's data and their root grant):
 

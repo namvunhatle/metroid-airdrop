@@ -3,19 +3,10 @@ SPDX-License-Identifier: GPL-2.0-only
 diff --git a/components/mlme/core/src/wlan_mlme_vdev_mgr_interface.c b/components/mlme/core/src/wlan_mlme_vdev_mgr_interface.c
 --- a/components/mlme/core/src/wlan_mlme_vdev_mgr_interface.c
 +++ b/components/mlme/core/src/wlan_mlme_vdev_mgr_interface.c
-@@ -55,6 +55,8 @@
- #include "wlan_nan_api_i.h"
- #include "wlan_tdls_api.h"
- #include <wlan_p2p_api.h>
+@@ -57,0 +58,2 @@
 +#include <linux/moduleparam.h>
 +#include <linux/kstrtox.h>
-
- static struct vdev_mlme_ops sta_mlme_ops;
- static struct vdev_mlme_ops ap_mlme_ops;
-@@ -1499,6 +1501,35 @@
- 	return mlme_priv->is_single_link_mlo_roam;
- }
- #endif
+@@ -1501,0 +1504,29 @@
 +
 +#ifndef WMI_VDEV_TYPE_WIFI_PASSTHRU
 +#define WMI_VDEV_TYPE_WIFI_PASSTHRU 0x9
@@ -45,13 +36,7 @@ diff --git a/components/mlme/core/src/wlan_mlme_vdev_mgr_interface.c b/component
 +};
 +module_param_cb(wt_ndi_type, &wt_ndi_type_ops, &wt_ndi_type, 0644);
 +MODULE_PARM_DESC(wt_ndi_type, "Wondertap T1 probe: 0 = normal NDI vdev, 9 = create NDI vdev with WMI type WIFI_PASSTHRU");
-
- /**
-  * mlme_get_vdev_types() - get vdev type and subtype from its operation mode
-@@ -1555,7 +1586,12 @@
- 		*type = WMI_HOST_VDEV_TYPE_MONITOR;
- 		break;
- 	case QDF_NDI_MODE:
+@@ -1558 +1589,6 @@
 -		*type = WLAN_VDEV_MLME_TYPE_NDI;
 +		if (READ_ONCE(wt_ndi_type) == WMI_VDEV_TYPE_WIFI_PASSTHRU) {
 +			*type = WMI_VDEV_TYPE_WIFI_PASSTHRU;
@@ -59,6 +44,3 @@ diff --git a/components/mlme/core/src/wlan_mlme_vdev_mgr_interface.c b/component
 +		} else {
 +			*type = WLAN_VDEV_MLME_TYPE_NDI;
 +		}
- 		break;
- 	case QDF_NAN_DISC_MODE:
- 		*type = WLAN_VDEV_MLME_TYPE_NAN;

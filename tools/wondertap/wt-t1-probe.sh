@@ -21,6 +21,8 @@
 # the harness watchdog restores the phone if this script dies.
 
 set -uo pipefail
+# dmesg can carry bytes that are not valid UTF-8; BSD tr/awk need a C locale.
+export LC_ALL=C
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 SESS_LOCAL=$HERE/wt-session.sh
@@ -145,8 +147,9 @@ preflight
 ROUND_HM=$(adb shell 'date +%H:%M:%S' 2>/dev/null | tr -d '\r')
 say "round $NAME type=$TYPE bw=$BW start=$ROUND_HM out=$OUT"
 
-start_hold
+# start first: cmd_start kills any previous hold, so the hold must follow it.
 rstart || { say "start failed"; exit 3; }
+start_hold
 if ! wait_driver test 30; then
   st=$(rstatus)
   say "driver not test after start: $(printf '%s' "$st" | tr '\n' ' ')"
@@ -240,7 +243,9 @@ grep -iE 'wondertap-t1|AWDL|NDI|vdev_(create|start|stop|delete)|vdev.*resp|WMI_V
 LOG_FULL=$OUT/$NAME.session.log.full
 adb shell "su -c 'cat $RUN/session.log'" 2>/dev/null | tr -d '\r' > "$LOG_FULL"
 if [ -n "$ROUND_HM" ]; then
-  awk -v s="$ROUND_HM" '$1 >= s' "$LOG_FULL" > "$OUT/$NAME.session.log"
+  awk -v s="$ROUND_HM" \
+  '$1 ~ /^[0-9][0-9]:[0-9][0-9]:[0-9][0-9]$/ && $1 >= s' \
+  "$LOG_FULL" > "$OUT/$NAME.session.log"
 else
   : > "$OUT/$NAME.session.log"
 fi

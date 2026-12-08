@@ -157,9 +157,21 @@ cmd_start() {
 
   echo $(( $(date +%s) + timeout )) > "$RUN/deadline"
   touch "$RUN/heartbeat"
-  # dmesg timestamps are seconds since boot; remember the integer uptime so the
-  # watchdog only looks at lines printed from now on (immune to ring wrap).
-  cut -d' ' -f1 /proc/uptime | cut -d. -f1 > "$RUN/dmesg_since"
+  # Record a time cutoff so the watchdog only looks at lines printed from now on
+  # (immune to dmesg ring-buffer wrap). printk timestamps and /proc/uptime drift
+  # apart across suspend (printk uses the monotonic clock), so anchor the cutoff
+  # on the newest printk timestamp and keep the integer uptime as a fallback.
+  uptime_s=$(cut -d' ' -f1 /proc/uptime | cut -d. -f1)
+  last_ts=$(dmesg 2>/dev/null | awk '
+      {
+        t = $1
+        if (t == "[") t = $2
+        gsub(/[\[\]]/, "", t)
+        if (t ~ /^[0-9]+\.[0-9]+$/) print t
+      }' | tail -1)
+  [ -n "$last_ts" ] || last_ts=$uptime_s
+  echo "$last_ts" > "$RUN/dmesg_since"
+  say "dmesg since $last_ts (uptime ${uptime_s}s)"
   echo 1 > "$RUN/session_open"
 
   # Watchdog first, so an insmod that hangs or crashes is still rolled back.

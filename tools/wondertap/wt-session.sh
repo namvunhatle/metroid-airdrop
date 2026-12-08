@@ -140,6 +140,9 @@ cmd_start() {
   esac
 
   mkdir -p "$RUN"
+  # A previous session must not leave a second watchdog or heartbeat behind.
+  killpid watchdog
+  killpid hold
   rm -f "$RUN/deadline" "$RUN/fake_assert" "$RUN/test_loaded" \
         "$RUN/session_open" "$RUN/watchdog.pid" "$RUN/hold.pid"
 

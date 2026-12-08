@@ -1,0 +1,46 @@
+SPDX-License-Identifier: GPL-2.0-only
+
+diff --git a/components/mlme/core/src/wlan_mlme_vdev_mgr_interface.c b/components/mlme/core/src/wlan_mlme_vdev_mgr_interface.c
+--- a/components/mlme/core/src/wlan_mlme_vdev_mgr_interface.c
++++ b/components/mlme/core/src/wlan_mlme_vdev_mgr_interface.c
+@@ -57,0 +58,2 @@
++#include <linux/moduleparam.h>
++#include <linux/kstrtox.h>
+@@ -1501,0 +1504,29 @@
++
++#ifndef WMI_VDEV_TYPE_WIFI_PASSTHRU
++#define WMI_VDEV_TYPE_WIFI_PASSTHRU 0x9
++#endif
++
++/* Wondertap T1 probe: 0 keeps the normal NDI vdev type. 9 makes the AWDL NDI
++ * vdev request WMI_VDEV_TYPE_WIFI_PASSTHRU from firmware, changing only the
++ * vdev type number handed to firmware.
++ */
++static unsigned int wt_ndi_type;
++
++static int wt_ndi_type_set(const char *val, const struct kernel_param *kp)
++{
++	unsigned int n;
++	int rc = kstrtouint(val, 0, &n);
++
++	if (rc)
++		return rc;
++	if (n != 0 && n != WMI_VDEV_TYPE_WIFI_PASSTHRU)
++		return -EINVAL;
++	WRITE_ONCE(*(unsigned int *)kp->arg, n);
++	return 0;
++}
++
++static const struct kernel_param_ops wt_ndi_type_ops = {
++	.set = wt_ndi_type_set, .get = param_get_uint,
++};
++module_param_cb(wt_ndi_type, &wt_ndi_type_ops, &wt_ndi_type, 0644);
++MODULE_PARM_DESC(wt_ndi_type, "Wondertap T1 probe: 0 = normal NDI vdev, 9 = create NDI vdev with WMI type WIFI_PASSTHRU");
+@@ -1558 +1589,6 @@
+-		*type = WLAN_VDEV_MLME_TYPE_NDI;
++		if (READ_ONCE(wt_ndi_type) == WMI_VDEV_TYPE_WIFI_PASSTHRU) {
++			*type = WMI_VDEV_TYPE_WIFI_PASSTHRU;
++			pr_info("wondertap-t1: NDI vdev created with WMI type 0x%x\n", *type);
++		} else {
++			*type = WLAN_VDEV_MLME_TYPE_NDI;
++		}

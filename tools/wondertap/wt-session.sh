@@ -54,14 +54,12 @@ killpid() { # name
   rm -f "$RUN/$1.pid"
 }
 
-wifi_reports() { # enabled|disabled
-  cmd wifi status 2>/dev/null | grep -qi "$1"
-}
+wifi_setting() { settings get global wifi_on 2>/dev/null; }
 
-wait_wifi() { # state timeout_s
+wait_wifi() { # 1|0 timeout_s
   i=0
   while [ "$i" -lt "$2" ]; do
-    wifi_reports "$1" && return 0
+    [ "$(wifi_setting)" = "$1" ] && return 0
     sleep 1
     i=$((i + 1))
   done
@@ -119,11 +117,11 @@ cmd_restore() {
   [ "$was" = 0 ] || was=1
   if [ "$was" = 1 ]; then
     say "wifi enable"
-    cmd wifi set-wifi-enabled enabled 2>>"$LOG"
-    wait_wifi enabled 20 || say "wifi did not report enabled"
+    svc wifi enable 2>>"$LOG"
+    wait_wifi 1 20 || say "wifi did not report enabled"
   fi
   rm -f "$RUN/deadline" "$RUN/fake_assert" "$RUN/test_loaded" \
-        "$RUN/session_open" "$RUN/wifi_was_on" "$RUN/dmesg_start"
+        "$RUN/session_open" "$RUN/wifi_was_on" "$RUN/dmesg_since"
   say "restore done"
 }
 
@@ -154,12 +152,14 @@ cmd_start() {
   fi
 
   say "wifi disable"
-  cmd wifi set-wifi-enabled disabled 2>>"$LOG"
-  wait_wifi disabled 15 || say "wifi did not report disabled"
+  svc wifi disable 2>>"$LOG"
+  wait_wifi 0 15 || say "wifi did not report disabled"
 
   echo $(( $(date +%s) + timeout )) > "$RUN/deadline"
   touch "$RUN/heartbeat"
-  dmesg 2>/dev/null | wc -l > "$RUN/dmesg_start"
+  # dmesg timestamps are seconds since boot; remember the integer uptime so the
+  # watchdog only looks at lines printed from now on (immune to ring wrap).
+  cut -d' ' -f1 /proc/uptime | cut -d. -f1 > "$RUN/dmesg_since"
   echo 1 > "$RUN/session_open"
 
   # Watchdog first, so an insmod that hangs or crashes is still rolled back.
@@ -256,16 +256,19 @@ cmd_watchdog() {
       fi
     fi
 
-    # New kernel log lines since `start` that look like a firmware assert/SSR.
-    if [ -f "$RUN/dmesg_start" ]; then
-      s=$(cat "$RUN/dmesg_start" 2>/dev/null)
-      [ -n "$s" ] || s=0
-      t=$(dmesg 2>/dev/null | wc -l)
-      if [ "$t" -lt "$s" ]; then
-        s=0
-        echo 0 > "$RUN/dmesg_start"
-      fi
-      if dmesg 2>/dev/null | tail -n +$((s + 1)) | \
+    # Kernel log lines printed since `start` that look like a firmware assert/SSR.
+    # Filter by the dmesg uptime timestamp, not by line count: a full ring buffer
+    # keeps the line count constant while new lines replace the oldest ones.
+    if [ -f "$RUN/dmesg_since" ]; then
+      since=$(cat "$RUN/dmesg_since" 2>/dev/null)
+      [ -n "$since" ] || since=0
+      if dmesg 2>/dev/null | awk -v s="$since" '
+          {
+            t = $1
+            if (t == "[") t = $2
+            gsub(/[\[\]]/, "", t)
+            if (t ~ /^[0-9]+\.[0-9]+$/ && t + 0 >= s + 0) print
+          }' | \
         grep -qiE 'fw.*(assert|crash)|SSR|subsys.*(crash|restart)|wlan.*recovery|PDR'; then
         say "watchdog: assert/crash in new dmesg"
         cmd_restore

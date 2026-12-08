@@ -18,7 +18,8 @@ rm -rf "$W"; mkdir -p "$W"; cp -a "$SRC/." "$W/"
 if [ "$VAR" = awdl ]; then
   P="$P3_ROOT/kernel/patches"
   ( cd "$W/qcacld-3.0" && patch -p1 --no-backup-if-mismatch < "$P/0001-qcacld-3.0-wcn7750-concurrent-awdl.patch" \
-                       && patch -p1 --no-backup-if-mismatch < "$P/0003-awdl-enable-restarts-psoc.patch" )
+                       && patch -p1 --no-backup-if-mismatch < "$P/0003-awdl-enable-restarts-psoc.patch" \
+                       && patch -p1 --no-backup-if-mismatch < "$P/0004-qcacld-3.0-wondertap-probe-vdev-type.patch" )
   ( cd "$W/qca-wifi-host-cmn" && patch -p1 --no-backup-if-mismatch < "$P/0002-qca-wifi-host-cmn-wcn7750-awdl-mon-coexist.patch" )
 fi
 rm -f "$W"/qcacld-3.0/Kbuild.orig
